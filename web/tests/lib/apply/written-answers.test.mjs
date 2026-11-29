@@ -72,6 +72,8 @@ Each answer should not exceed 250 words.
   assert.match(prompt, /Use STAR.*when the pasted form asks for it/);
   assert.match(prompt, /use the selected profession exactly as the first line/);
   assert.match(prompt, /GSR identifying research needs, designing and specifying research/);
+  assert.match(prompt, /Exact survey wording is optional/);
+  assert.match(prompt, /Leave reviewNote empty when the draft meets the field's requirements/);
   assert.match(prompt, /reread it as a sift panel member/);
   assert.match(prompt, /Cut any sentence that merely repeats the task, method or outcome/);
   const otherProfession = writtenAnswerPrompt({ questions: [], formText: text, profession: "Government Operational Research Service (GORS)", star: false, role: "Analyst", jobDescription: "", cv: "", profile: "" });
