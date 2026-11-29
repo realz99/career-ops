@@ -3,15 +3,71 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Copy, ListChecks, Loader2 } from "lucide-react";
 import { CostBadge } from "@/components/cost/cost-badge";
-import { answerWordCount, MAX_QUESTION_TEXT, parseWrittenQuestions, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
+import { answerTargetWords, answerWordCount, MAX_EXPERIENCE_NOTES, MAX_QUESTION_TEXT, parseWrittenQuestions, type AnswerDraft, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
 import { resolveCliId } from "@/lib/saved-cli";
 
 const fieldClass = "rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand/50 focus:outline-none";
+
+function DraftEditor({ label, draft, limit, working, copied, bulletCopied, onChange, onCopy, onCopyBullet }: {
+  label: string;
+  draft: AnswerDraft;
+  limit: number | null;
+  working: boolean;
+  copied: boolean;
+  bulletCopied: boolean;
+  onChange: (answer: string) => void;
+  onCopy: () => void;
+  onCopyBullet: () => void;
+}) {
+  const countId = useId();
+  const count = answerWordCount(draft.answer);
+  const target = answerTargetWords(limit);
+  const overBy = limit === null ? 0 : Math.max(0, count - limit);
+  const belowTarget = count > 0 && target !== null && count < target;
+  return (
+    <div>
+      <label className="block text-sm font-medium">
+        {label}
+        <textarea value={draft.answer} rows={7} disabled={working} className={`${fieldClass} mt-2 w-full`}
+          aria-describedby={countId} onChange={(event) => onChange(event.target.value)} />
+      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p id={countId} className={`text-xs ${overBy > 0 ? "text-red-700 dark:text-red-400" : "text-muted"}`}>
+          {count}{limit === null ? "" : ` / ${limit}`} words
+          {overBy > 0 && ` · Cut ${overBy} to copy`}
+          {belowTarget && ` · Target ${target}–${limit} words`}
+        </p>
+        <button type="button" disabled={working || !count || overBy > 0} onClick={onCopy}
+          aria-label={`${copied ? "Copied" : "Copy answer for"} ${label}`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted hover:text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
+          <Copy aria-hidden className="size-3.5" /> {copied ? "Copied" : "Copy answer"}
+        </button>
+      </div>
+      {draft.reviewNote && <p className="mt-2 text-sm text-muted">{draft.reviewNote}</p>}
+      {draft.evidence && (
+        <details className="mt-2 text-xs text-muted">
+          <summary className="cursor-pointer">{draft.source === "notes" ? "Your experience notes" : draft.source === "cv" ? "CV evidence" : "Profile evidence"}</summary>
+          <p className="mt-1">{draft.evidence}</p>
+        </details>
+      )}
+      {draft.cvBullet && (
+        <div className="mt-3 rounded-lg border border-border p-3 text-sm">
+          <p className="font-medium">Suggested CV bullet</p>
+          <p className="mt-1 text-muted">{draft.cvBullet}</p>
+          <button type="button" disabled={working} onClick={onCopyBullet} className="mt-2 text-xs font-medium text-brand-text hover:underline">
+            {bulletCopied ? "Copied CV bullet" : "Copy CV bullet"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ApplicationAnswerDrafts({ application, suggested }: { application: string; suggested: string[] }) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [questions, setQuestions] = useState(() => suggested.join("\n"));
+  const [notes, setNotes] = useState("");
   const [wordLimit, setWordLimit] = useState("");
   const [star, setStar] = useState(suggested.length > 0);
   const [drafts, setDrafts] = useState<WrittenAnswer[] | null>(null);
@@ -41,7 +97,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
       const response = await fetch(`/api/apply/written-answers/${encodeURIComponent(application)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cliId, questions, wordLimit: limit, star }),
+        body: JSON.stringify({ cliId, questions, wordLimit: limit, star, notes }),
         signal: AbortSignal.timeout(145_000),
       });
       const result = await response.json().catch(() => null);
@@ -58,13 +114,22 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
     }
   }
 
-  async function copy(draft: WrittenAnswer) {
+  async function copy(id: string, answer: string) {
     try {
-      await navigator.clipboard.writeText(draft.answer.trim());
-      setCopied(draft.id);
+      await navigator.clipboard.writeText(answer.trim());
+      setCopied(id);
     } catch {
       setError("Could not copy. Select the answer text to copy it manually.");
     }
+  }
+
+  function updateAnswer(id: string, answer: string, alternateIndex?: number) {
+    setDrafts((current) => current?.map((row) => {
+      if (row.id !== id) return row;
+      if (alternateIndex === undefined) return { ...row, answer };
+      return { ...row, alternates: row.alternates.map((draft, index) => index === alternateIndex ? { ...draft, answer } : draft) };
+    }) ?? null);
+    setCopied("");
   }
 
   return (
@@ -86,6 +151,17 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
                 placeholder="Describe a time you improved the quality of a service."
                 value={questions} disabled={working} onChange={(event) => setQuestions(event.target.value)} />
             </label>
+            <details>
+              <summary className="cursor-pointer text-sm font-medium text-brand-text">Add experience that isn’t on your CV</summary>
+              <label className="mt-2 block text-sm font-medium">
+                Experience notes for this application
+                <span className="mt-1 block text-xs font-normal text-muted">
+                  Add the role or project, what you personally did and what happened. Leave out confidential details.
+                </span>
+                <textarea className={`${fieldClass} mt-1 w-full`} rows={4} maxLength={MAX_EXPERIENCE_NOTES}
+                  value={notes} disabled={working} onChange={(event) => setNotes(event.target.value)} />
+              </label>
+            </details>
             <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
               <label className="flex items-center gap-2 text-sm">
                 Shared word limit (optional)
@@ -111,42 +187,30 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
           {drafts && (
             <div className="space-y-3" aria-label="Draft answers to review">
               <p className="text-sm text-muted">Review each draft for accuracy before you copy it into the form.</p>
-              {drafts.map((draft) => {
-                const count = answerWordCount(draft.answer);
-                const overBy = draft.wordLimit === null ? 0 : Math.max(0, count - draft.wordLimit);
-                return (
+              {drafts.map((draft) => (
                   <div key={draft.id} className="rounded-xl border border-border p-3">
-                    <label className="block text-sm font-medium">
-                      {draft.label}
-                      <textarea value={draft.answer} rows={7} disabled={working}
-                        className={`${fieldClass} mt-2 w-full`}
-                        aria-describedby={`${panelId}-${draft.id}-count`}
-                        onChange={(event) => {
-                          const answer = event.target.value;
-                          setDrafts((current) => current?.map((row) => row.id === draft.id ? { ...row, answer } : row) ?? null);
-                          setCopied("");
-                        }} />
-                    </label>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p id={`${panelId}-${draft.id}-count`} className={`text-xs ${overBy > 0 ? "text-red-700 dark:text-red-400" : "text-muted"}`}>
-                        {count}{draft.wordLimit === null ? "" : ` / ${draft.wordLimit}`} words{overBy > 0 ? ` · Cut ${overBy} to copy` : ""}
-                      </p>
-                      <button type="button" disabled={working || !count || overBy > 0} onClick={() => void copy(draft)}
-                        aria-label={`${copied === draft.id ? "Copied" : "Copy answer for"} ${draft.label}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted hover:text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
-                        <Copy aria-hidden className="size-3.5" /> {copied === draft.id ? "Copied" : "Copy answer"}
-                      </button>
-                    </div>
-                    {draft.reviewNote && <p className="mt-2 text-sm text-muted">{draft.reviewNote}</p>}
-                    {draft.evidence && (
-                      <details className="mt-2 text-xs text-muted">
-                        <summary className="cursor-pointer">{draft.source === "cv" ? "CV evidence" : "Profile evidence"}</summary>
-                        <p className="mt-1">{draft.evidence}</p>
+                    <DraftEditor label={draft.label} draft={draft} limit={draft.wordLimit} working={working} copied={copied === draft.id}
+                      bulletCopied={copied === `${draft.id}-cv`} onCopyBullet={() => void copy(`${draft.id}-cv`, draft.cvBullet)}
+                      onChange={(answer) => updateAnswer(draft.id, answer)} onCopy={() => void copy(draft.id, draft.answer)} />
+                    {draft.alternates.length > 0 && (
+                      <details className="mt-3 border-t border-border pt-3">
+                        <summary className="cursor-pointer text-sm font-medium text-brand-text">
+                          {draft.alternates.length} alternative {draft.alternates.length === 1 ? "scenario" : "scenarios"}
+                        </summary>
+                        {draft.alternates.map((alternate, index) => {
+                          const alternateId = `${draft.id}-alternate-${index}`;
+                          return (
+                            <div className="mt-3" key={alternateId}>
+                              <DraftEditor label={`Alternative ${index + 1} for ${draft.label}`} draft={alternate} limit={draft.wordLimit} working={working} copied={copied === alternateId}
+                                bulletCopied={copied === `${alternateId}-cv`} onCopyBullet={() => void copy(`${alternateId}-cv`, alternate.cvBullet)}
+                                onChange={(answer) => updateAnswer(draft.id, answer, index)} onCopy={() => void copy(alternateId, alternate.answer)} />
+                            </div>
+                          );
+                        })}
                       </details>
                     )}
                   </div>
-                );
-              })}
+              ))}
             </div>
           )}
         </section>

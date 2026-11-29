@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { runPlanner } from "@/lib/apply/planner";
 import { isAiDirectedField } from "@/lib/apply/ai-directed-field.mjs";
-import { applicationAdvert, parseWrittenQuestions, reviewWrittenAnswers, writtenAnswerPrompt } from "@/lib/apply/written-answers.mjs";
+import { applicationAdvert, MAX_EXPERIENCE_NOTES, parseWrittenQuestions, reviewWrittenAnswers, writtenAnswerPrompt } from "@/lib/apply/written-answers.mjs";
 import { careerOpsRoot, findApplication, readLanguageConfig, readReport } from "@/lib/career-ops";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
@@ -16,12 +16,16 @@ export const maxDuration = 160;
 export async function POST(req: Request, { params }: { params: Promise<{ n: string }> }) {
   const { n } = await params;
   if (!/^\d+$/.test(n)) return Response.json({ error: "Invalid application number." }, { status: 400 });
-  const body = await readJsonObject(req, { maxBytes: 32_768 });
+  const body = await readJsonObject(req, { maxBytes: 65_536 });
   if (!body || typeof body.star !== "boolean" || typeof body.cliId !== "string" || !body.cliId.trim()) {
     return Response.json({ error: "Invalid draft request." }, { status: 400 });
   }
   const parsed = parseWrittenQuestions(body.questions, body.wordLimit);
   if (!parsed.questions) return Response.json({ error: parsed.error }, { status: 400 });
+  if (body.notes !== undefined && (typeof body.notes !== "string" || body.notes.length > MAX_EXPERIENCE_NOTES)) {
+    return Response.json({ error: `Experience notes must be at most ${MAX_EXPERIENCE_NOTES} characters.` }, { status: 400 });
+  }
+  const notes = body.notes?.trim() ?? "";
 
   const app = findApplication(n);
   const report = readReport(n);
@@ -59,9 +63,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ n: stri
     questions: draftable,
     star: body.star,
     role: [app?.role, app?.company].filter(Boolean).join(" at ") || parseReport(report?.content ?? "").title || "",
-    jobDescription: applicationAdvert(report?.content ?? "").slice(0, 24_000),
+    jobDescription: applicationAdvert(report?.content ?? ""),
     cv,
     profile,
+    notes,
     language: readLanguageConfig().output,
   });
   const result = await runPlanner({
@@ -83,7 +88,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ n: stri
     return Response.json({ error: "The AI CLI did not return draft answers. Check its connection in Config and try again." }, { status: 502 });
   }
   return Response.json({
-    drafts: reviewWrittenAnswers(parsed.questions, obj, { cv, profile }),
+    drafts: reviewWrittenAnswers(parsed.questions, obj, { cv, profile, notes }),
     notice: cliSubstitutionNotice(resolved),
   });
 }
