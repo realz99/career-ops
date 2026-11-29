@@ -323,6 +323,40 @@ export function promoteKnownFragmentIdentity(url) {
 }
 
 /**
+ * Give one Civil Service Jobs advert one URL shape. A link copied from CSJ
+ * search results is `/csr/index.cgi?SID=<base64>`, where the base64 is a query
+ * string holding the vacancy id (`joblist_view_vac`) beside the search context
+ * and a time-stamped signature, so the same advert gets a new link with every
+ * search. Its stable link is `/csr/jobs.cgi?jcode=<id>`. Same rule as
+ * lib/civil-service-jobs.mjs `canonicalCsjUrl`. Mutates the comparison URL only.
+ *
+ * @param {URL} url
+ * @param {string} host - The folded hostname.
+ * @returns {boolean} true when the URL was a CSJ advert and was rewritten.
+ */
+function canonicalizeCivilServiceJobsUrl(url, host) {
+  if (host !== 'www.civilservicejobs.service.gov.uk' && host !== 'civilservicejobs.service.gov.uk') return false;
+  if (!/^\/csr\/(?:index|jobs)\.cgi$/i.test(url.pathname)) return false;
+  let id = url.searchParams.get('jcode');
+  const sid = url.searchParams.get('SID') ?? url.searchParams.get('sid');
+  if (!id && sid) {
+    const b64 = sid.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    let decoded = '';
+    try { decoded = /^[A-Za-z0-9+/]+$/.test(b64) ? atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)) : ''; } catch { decoded = ''; }
+    if (/^[\x20-\x7e]+$/.test(decoded)) {
+      const inner = new URLSearchParams(decoded);
+      id = inner.get('jcode') ?? inner.get('joblist_view_vac');
+    }
+  }
+  if (!id || !/^\d{3,10}$/.test(id.trim())) return false;
+  url.hostname = 'www.civilservicejobs.service.gov.uk';
+  url.pathname = '/csr/jobs.cgi';
+  url.search = '';
+  url.searchParams.set('jcode', id.trim());
+  return true;
+}
+
+/**
  * Give one Microsoft requisition one URL shape. Microsoft's careers site
  * (Eightfold) serves a posting at `/careers/job/{pid}` and at
  * `/careers?pid={pid}&domain=microsoft.com`; the scanner writes the second and
@@ -342,6 +376,7 @@ export function promoteKnownFragmentIdentity(url) {
  */
 export function canonicalizeKnownPostingUrl(url) {
   const host = foldHostname(url.hostname);
+  if (canonicalizeCivilServiceJobsUrl(url, host)) return;
   if (host !== 'apply.careers.microsoft.com') return;
   const match = /^\/careers(?:\/job\/(\d+))?\/?$/i.exec(url.pathname);
   if (!match) return;

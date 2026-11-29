@@ -36,6 +36,7 @@
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { isCsjUrl } from './lib/civil-service-jobs.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
@@ -57,6 +58,15 @@ Options:
   if (!url) {
     console.error('usage: node fetch-jd.mjs <url>');
     process.exit(1);
+  }
+
+  // Civil Service Jobs serves every advert behind a human check ("Quick Check
+  // Needed"), so any fetch reads the check page, never the posting. Miss at once
+  // instead of spending the timeout on it; the advert has to be pasted (see
+  // csj-advert.mjs).
+  if (isCsjUrl(url)) {
+    process.exitCode = 1;
+    return;
   }
 
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for

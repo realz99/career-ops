@@ -56,6 +56,7 @@ import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExte
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
+import { canonicalCsjUrl, isCsjUrl, looksLikeCsjAdvert, structureCsjAdvert } from './lib/civil-service-jobs.mjs';
 
 const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
 
@@ -435,11 +436,24 @@ export async function captureJd(input = {}) {
   // joined from it, so a relative root would be applied twice.
   const dataRoot = path.resolve(input.dataRoot || getCareerOpsRoot());
   const date = input.date || today();
-  const text = String(input.text ?? '');
+  let text = String(input.text ?? '');
+
+  // Civil Service Jobs: file the capture under the advert's stable link (a
+  // search-result link expires and differs per search), with the advert's key
+  // fields lifted into a header. Department and title are its company and role.
+  let csjLabels = null;
+  if (isCsjUrl(url) || looksLikeCsjAdvert(text)) {
+    url = canonicalCsjUrl(url) ?? url;
+    if (text.trim()) {
+      const structured = structureCsjAdvert(text, url);
+      text = structured.text;
+      csjLabels = { company: structured.parsed.department, role: structured.parsed.title };
+    }
+  }
 
   const derived = deriveLabels(url, input.title || '');
-  const company = oneLine(input.company, 80) || derived.company;
-  const role = oneLine(input.role, 80) || derived.role;
+  const company = oneLine(input.company, 80) || oneLine(csjLabels?.company, 80) || derived.company;
+  const role = oneLine(input.role, 80) || oneLine(csjLabels?.role, 80) || derived.role;
   let name;
   try {
     if (text.trim()) name = captureName({ company, role, url, date });
