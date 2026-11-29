@@ -71,6 +71,11 @@ Each answer should not exceed 250 words.
   assert.match(prompt, /Humanizer edit.*each primary answer, every alternative answer, each review note and every suggested CV bullet/);
   assert.match(prompt, /Use STAR.*when the pasted form asks for it/);
   assert.match(prompt, /use the selected profession exactly as the first line/);
+  assert.match(prompt, /GSR identifying research needs, designing and specifying research/);
+  assert.match(prompt, /reread it as a sift panel member/);
+  assert.match(prompt, /Cut any sentence that merely repeats the task, method or outcome/);
+  const otherProfession = writtenAnswerPrompt({ questions: [], formText: text, profession: "Government Operational Research Service (GORS)", star: false, role: "Analyst", jobDescription: "", cv: "", profile: "" });
+  assert.doesNotMatch(otherProfession, /GSR identifying research needs, designing and specifying research/);
 });
 
 test("reads distinct form caps and guards AI-directed field descriptions", () => {
