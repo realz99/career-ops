@@ -101,7 +101,8 @@ test("Evaluate reads cv.md from CAREER_OPS_DATA_DIR", async () => {
     const body = await response.json();
     const error = typeof body.error === "string" ? body.error : JSON.stringify(body);
     assert.equal(response.status, 500, error);
-    assert.equal(error, "No AI process may start in a data-root test");
+    // The answer also says what was kept of the posting (posting-keeper.mjs).
+    assert.ok(error.startsWith("No AI process may start in a data-root test "), error);
     assert.doesNotMatch(error, /data folder not found/);
     assert.doesNotMatch(error, /Add your CV first/);
     assert.doesNotMatch(error, /career-ops checkout is incomplete/);

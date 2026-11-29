@@ -108,6 +108,12 @@ ok('structured text: ISO closing date header, chrome dropped, advert kept', () =
   assert.match(text, /Lead monitoring and evaluation of Example Programme\./);
   assert.match(text, /National: £30,000 - £35,000/);
 });
+ok('keeps the pasted link next to the stable one, and only when they differ', () => {
+  const { text } = structureCsjAdvert(ADVERT, SEARCH_LINK);
+  assert.ok(text.includes(`\nURL: ${STABLE}\nOriginal link: ${SEARCH_LINK}\n`));
+  assert.doesNotMatch(structureCsjAdvert(ADVERT, STABLE).text, /Original link:/);
+  assert.doesNotMatch(structureCsjAdvert(ADVERT).text, /Original link:/);
+});
 ok('structuring twice changes nothing', () => {
   const once = structureCsjAdvert(ADVERT, SEARCH_LINK).text;
   assert.ok(once.startsWith(CSJ_HEADER));
@@ -128,4 +134,5 @@ ok('--json structures a pasted CSJ advert', () => {
   assert.equal(out.csj, true);
   assert.equal(out.url, STABLE);
   assert.match(out.text, /^Reference number: 123456$/m);
+  assert.ok(out.text.includes(`Original link: ${SEARCH_LINK}`));
 });

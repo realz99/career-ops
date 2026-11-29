@@ -70,7 +70,10 @@ for (const reason of ["missing file", "incomplete instructions"]) {
       body: JSON.stringify({ kind: "evaluate", cliId: "claude", input: "https://jobs.example.test/1", evaluationSections: ["summary"] }),
     }));
     assert.equal(response.status, 422);
-    assert.deepEqual(await response.json(), { error: "Could not load the selected evaluation instructions. No AI run was started." });
+    // The answer also says what was kept of the posting (posting-keeper.mjs).
+    const { error, ...rest } = await response.json();
+    assert.ok(error.startsWith("Could not load the selected evaluation instructions. No AI run was started. "), error);
+    assert.deepEqual(rest, {});
     assert.equal(errors.length, 1);
     assert.match(errors[0][0], /Failed to load focused evaluation instructions/);
     assert.ok(errors[0][1] instanceof Error);
