@@ -198,7 +198,8 @@ export async function POST(req: Request) {
       binPath,
       spill.args,
       { cwd: childCwd, env: process.env, detached: useCodexProcessGroup },
-      { cliId, capabilities: CAPS.webSearchOnly },
+      // cwd is a temp folder on Codex, so name the data root its saved model is in.
+      { cliId, capabilities: CAPS.webSearchOnly, root: careerOpsRoot() },
     );
   } catch (e) {
     // Fencing refuses an argv that contradicts the capability record. Report it

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { fenceArgs } from "./cli-fencing.mjs";
 import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
+import { withCodexModel } from "./codex-model.mjs";
 import { withSpendTierModel } from "./spend-tier-model.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
@@ -47,7 +48,8 @@ import { withSpendTierModel } from "./spend-tier-model.mjs";
  * @param {string} binPath
  * @param {string[]} args
  * @param {import("node:child_process").SpawnOptionsWithoutStdio} options
- * @param {{cliId: string, capabilities: import("./worker-capabilities.mjs").Capabilities}} fencing
+ * @param {{cliId: string, capabilities: import("./worker-capabilities.mjs").Capabilities, root?: string}} fencing
+ *   `root` is the data root, for a caller whose cwd is somewhere else (AI search runs Codex in a temp folder).
  */
 export function spawnHeadlessCli(binPath, args, options, fencing) {
   // Fail fast rather than spawn unfenced. Omitting `fencing` used to spread
@@ -63,7 +65,11 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
     );
   }
   if (fencing.cliId === "pi") assertPiVersionSupported(binPath);
-  const { args: fencedArgs } = fenceArgs({ ...fencing, args });
+  // The Codex model saved on the Config page (codex-model.mjs). Before fencing, so
+  // the fencer checks the argv that runs.
+  const root = fencing.root ?? (typeof options?.cwd === "string" ? options.cwd : null);
+  const modelArgs = withCodexModel(fencing.cliId, args, root);
+  const { args: fencedArgs } = fenceArgs({ cliId: fencing.cliId, capabilities: fencing.capabilities, args: modelArgs });
   // On Windows an npm-installed CLI is a script shim spawn() cannot run without a
   // shell, so launch the .js/.exe it wraps (a no-op elsewhere; cli-launch.mjs).
   // After fencing, so the fencers see the CLI's own argv rather than node's.
@@ -81,7 +87,7 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
   const detached = process.platform !== "win32";
   // windowsHide stays in this call. The launch census reads the argument
   // text, and a variable would look like the child can inherit the console.
-  // The model for the user's spend_tier (spend-tier-model.mjs); Claude Code only.
+  // The saved model, or the one for the user's spend_tier (spend-tier-model.mjs); Claude Code only.
   const spawnOptions = withSpendTierModel(fencing.cliId, options);
   const child = spawn(launch.command, launch.args, { ...spawnOptions, windowsHide: true, detached });
   child.stdin?.end();

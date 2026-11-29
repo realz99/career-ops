@@ -11,6 +11,7 @@ import {
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
 import { PageFormatSettings } from "@/components/page-format-settings";
+import { ModelPicker } from "@/components/model-picker";
 import { TemplatesSection } from "@/components/templates/templates-section";
 import { persistCliId, readSavedCliId } from "@/lib/saved-cli";
 import { keepIfInstalled, pickDefaultInstalled } from "@/lib/cli-pick.mjs";
@@ -212,6 +213,7 @@ export function ConfigForm() {
                   Best on <span className="text-muted">Claude Code</span> (live progress, the agentic apply + AI search,
                   reliable evaluation persistence). Other CLIs work for the core flows with reduced features.
                 </p>
+                {cliId && <ModelPicker key={cliId} cliId={cliId} cliName={clis.find((c) => c.id === cliId)?.name ?? cliId} />}
               </div>
             )}
           </div>
