@@ -24,6 +24,8 @@ import { ScoreLevers } from "@/components/score-levers";
 import { PrepPack } from "@/components/prep-pack";
 import { GeneratePdfButton } from "@/components/generate-pdf-button";
 import { CoverDraftButton } from "@/components/cover-draft-button";
+import { ApplicationAnswerDrafts } from "@/components/application-answer-drafts";
+import { applicationAdvert, applicationBehaviours } from "@/lib/apply/written-answers.mjs";
 import { ApplyButton } from "@/components/apply-button";
 import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { DeleteFromTracker } from "@/components/delete-from-tracker";
@@ -188,6 +190,7 @@ export function ReportView({
                   <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
+                {(app || report) && <ApplicationAnswerDrafts key={id} application={id} suggested={applicationBehaviours(applicationAdvert(report ?? ""))} />}
                 {spend.checklist && applyHref && (
                   <Link
                     href={applyHref}
