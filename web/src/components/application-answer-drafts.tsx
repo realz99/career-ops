@@ -7,6 +7,9 @@ import { answerTargetWords, answerWordCount, MAX_EXPERIENCE_NOTES, MAX_QUESTION_
 import { resolveCliId } from "@/lib/saved-cli";
 
 const fieldClass = "rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand/50 focus:outline-none";
+const evidenceLabels: Record<string, string> = {
+  cv: "CV evidence", profile: "Profile evidence", notes: "Your experience notes", projectEvidence: "Project evidence", mixed: "Source evidence",
+};
 
 function DraftEditor({ label, draft, limit, working, copied, bulletCopied, onChange, onCopy, onCopyBullet }: {
   label: string;
@@ -28,7 +31,7 @@ function DraftEditor({ label, draft, limit, working, copied, bulletCopied, onCha
     <div>
       <label className="block text-sm font-medium">
         {label}
-        <textarea value={draft.answer} rows={7} disabled={working} className={`${fieldClass} mt-2 w-full`}
+        <textarea lang="en-GB" value={draft.answer} rows={7} disabled={working} className={`${fieldClass} mt-2 w-full`}
           aria-describedby={countId} onChange={(event) => onChange(event.target.value)} />
       </label>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -46,8 +49,8 @@ function DraftEditor({ label, draft, limit, working, copied, bulletCopied, onCha
       {draft.reviewNote && <p className="mt-2 text-sm text-muted">{draft.reviewNote}</p>}
       {draft.evidence && (
         <details className="mt-2 text-xs text-muted">
-          <summary className="cursor-pointer">{draft.source === "notes" ? "Your experience notes" : draft.source === "cv" ? "CV evidence" : "Profile evidence"}</summary>
-          <p className="mt-1">{draft.evidence}</p>
+          <summary className="cursor-pointer">{evidenceLabels[draft.source] ?? "Source evidence"}</summary>
+          <p className="mt-1 whitespace-pre-line">{draft.evidence}</p>
         </details>
       )}
       {draft.cvBullet && (
