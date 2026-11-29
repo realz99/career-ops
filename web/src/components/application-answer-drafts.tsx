@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Copy, ListChecks, Loader2 } from "lucide-react";
 import { CostBadge } from "@/components/cost/cost-badge";
-import { answerTargetWords, answerWordCount, MAX_EXPERIENCE_NOTES, MAX_QUESTION_TEXT, parseWrittenQuestions, type AnswerDraft, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
+import { answerTargetWords, answerWordCount, looksLikeApplicationForm, MAX_EXPERIENCE_NOTES, MAX_FORM_TEXT, MAX_PROFESSION_TEXT, parseWrittenQuestions, validateApplicationForm, type AnswerDraft, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
 import { resolveCliId } from "@/lib/saved-cli";
 
 const fieldClass = "rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand/50 focus:outline-none";
@@ -70,6 +70,8 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [questions, setQuestions] = useState(() => suggested.join("\n"));
+  const [useFormText, setUseFormText] = useState<boolean | null>(null);
+  const [profession, setProfession] = useState("");
   const [notes, setNotes] = useState("");
   const [wordLimit, setWordLimit] = useState("");
   const [star, setStar] = useState(suggested.length > 0);
@@ -79,6 +81,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
   const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState("");
   const inFlight = useRef(false);
+  const fullForm = useFormText ?? looksLikeApplicationForm(questions);
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -87,9 +90,9 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
     setNotice("");
     setCopied("");
     const limit = wordLimit.trim() === "" ? null : Number(wordLimit);
-    const parsed = parseWrittenQuestions(questions, limit);
-    if (!parsed.questions) {
-      setError(parsed.error ?? "Enter your application questions.");
+    const parsed = fullForm ? validateApplicationForm(questions, limit, profession) : parseWrittenQuestions(questions, limit);
+    if (parsed.error) {
+      setError(parsed.error);
       return;
     }
     inFlight.current = true;
@@ -100,7 +103,10 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
       const response = await fetch(`/api/apply/written-answers/${encodeURIComponent(application)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cliId, questions, wordLimit: limit, star, notes }),
+        body: JSON.stringify({
+          cliId, wordLimit: limit, star, notes,
+          ...(fullForm ? { formText: questions, profession } : { questions }),
+        }),
         signal: AbortSignal.timeout(145_000),
       });
       const result = await response.json().catch(() => null);
@@ -145,15 +151,28 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
         <section id={panelId} aria-label="Application answers" className="basis-full space-y-4 rounded-2xl border border-border bg-surface/50 p-4">
           <form onSubmit={generate} className="space-y-3">
             <label className="block text-sm font-medium">
-              Application questions
+              Application form text or questions
               <span className="mt-1 block text-xs font-normal text-muted">
-                {suggested.length > 0 && "Behaviours from the saved advert are filled in. "}
-                Enter one question per line. Add “(150 words)” to set that question’s limit.
+                Paste the whole section, including headings, instructions and word limits. For a short list, enter one question per line.
               </span>
-              <textarea className={`${fieldClass} mt-1 w-full`} rows={4} required maxLength={MAX_QUESTION_TEXT}
-                placeholder="Describe a time you improved the quality of a service."
+              <textarea className={`${fieldClass} mt-1 w-full`} rows={6} required maxLength={MAX_FORM_TEXT}
+                placeholder="Paste a section from the application form here."
                 value={questions} disabled={working} onChange={(event) => setQuestions(event.target.value)} />
             </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={fullForm} disabled={working} onChange={(event) => setUseFormText(event.target.checked)} />
+              Read as a full form section
+            </label>
+            {fullForm && (
+              <label className="block text-sm font-medium">
+                Profession you’re applying under (optional)
+                <span className="mt-1 block text-xs font-normal text-muted">
+                  Enter your chosen profession if the form asks you to name it at the start of an answer.
+                </span>
+                <input className={`${fieldClass} mt-1 w-full sm:w-96`} type="text" maxLength={MAX_PROFESSION_TEXT}
+                  value={profession} disabled={working} onChange={(event) => setProfession(event.target.value)} />
+              </label>
+            )}
             <details>
               <summary className="cursor-pointer text-sm font-medium text-brand-text">Add experience that isn’t on your CV</summary>
               <label className="mt-2 block text-sm font-medium">
