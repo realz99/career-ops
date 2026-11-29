@@ -15,8 +15,12 @@
  *
  * The model is carried by ANTHROPIC_MODEL, an environment variable the `claude`
  * CLI reads, so no argv (and none of the fencing claude-invocation.mjs asserts
- * on) changes. A user who already exports ANTHROPIC_MODEL keeps it: an explicit
- * choice wins, the same way `--model` wins over the tier in batch-runner.sh.
+ * on) changes. Precedence: the model saved on the Config page
+ * (model-settings.mjs), then an exported ANTHROPIC_MODEL, then the tier.
+ * An explicit choice wins over the tier, the same way `--model` does in
+ * batch-runner.sh. The saved choice comes first because the page shows it as
+ * the model in use; a settings file that cannot be read throws, like a broken
+ * profile does. Batch runs started outside the web do not read the saved choice.
  *
  * Absent key or missing profile → `standard`; an unknown value → `standard`
  * as well (validate-profile reports it). That is the documented resolution in
@@ -29,6 +33,7 @@
  */
 import fs from "node:fs";
 import * as yaml from "js-yaml";
+import { readSavedModel } from "./model-settings.mjs";
 import { getProfilePath } from "./core/profile-path.mjs";
 
 /** Tier → model. Keep in sync with modes/_shared.md and batch/batch-runner.sh (spend_tier_to_model). */
@@ -52,24 +57,18 @@ export function spendTierFrom(profileText) {
 }
 
 /**
- * Spawn options with the tier's model applied for `cliId`.
+ * What a Claude run uses when no model is saved on the Config page.
  *
- * Every web caller spawns with `cwd: careerOpsRoot()`, so the profile is read
- * from there (honouring CAREER_OPS_PROFILE through getProfilePath()).
- *
- * @template {{ cwd?: string | URL, env?: NodeJS.ProcessEnv }} T
- * @param {string} cliId
- * @param {T} options
- * @returns {T}
+ * @param {string} root Data root.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ source: "env", model: string } | { source: "tier", tier: "economy" | "standard" | "premium", model: string }}
  * @throws {Error} When the profile exists but cannot be read or parsed.
  */
-export function withSpendTierModel(cliId, options) {
-  if (cliId !== "claude") return options;
-  const env = options?.env ?? process.env;
-  if (env.ANTHROPIC_MODEL?.trim()) return options;
-  const root = typeof options?.cwd === "string" ? options.cwd : null;
-  if (!root) return options;
+export function defaultClaudeModel(root, env) {
+  const exported = env.ANTHROPIC_MODEL?.trim();
+  if (exported) return { source: "env", model: exported };
   const file = getProfilePath(root, { env });
+  /** @type {"economy" | "standard" | "premium"} */
   let tier;
   try {
     tier = spendTierFrom(fs.readFileSync(file, "utf8"));
@@ -80,5 +79,30 @@ export function withSpendTierModel(cliId, options) {
     }
     tier = "standard";
   }
-  return { ...options, env: { ...env, ANTHROPIC_MODEL: CLAUDE_TIER_MODELS[tier] } };
+  return { source: "tier", tier, model: CLAUDE_TIER_MODELS[tier] };
+}
+
+/**
+ * Spawn options with the model applied for `cliId`: saved choice, then an
+ * exported ANTHROPIC_MODEL, then the tier's model.
+ *
+ * Every web caller spawns Claude with `cwd: careerOpsRoot()`, so the settings
+ * and the profile are read from there (the profile honours CAREER_OPS_PROFILE
+ * through getProfilePath()).
+ *
+ * @template {{ cwd?: string | URL, env?: NodeJS.ProcessEnv }} T
+ * @param {string} cliId
+ * @param {T} options
+ * @returns {T}
+ * @throws {Error} When the settings or the profile exist but cannot be read or parsed.
+ */
+export function withSpendTierModel(cliId, options) {
+  if (cliId !== "claude") return options;
+  const env = options?.env ?? process.env;
+  const root = typeof options?.cwd === "string" ? options.cwd : null;
+  const saved = root ? readSavedModel(root, "claude") : null;
+  if (saved) return { ...options, env: { ...env, ANTHROPIC_MODEL: saved } };
+  if (env.ANTHROPIC_MODEL?.trim()) return options;
+  if (!root) return options;
+  return { ...options, env: { ...env, ANTHROPIC_MODEL: defaultClaudeModel(root, env).model } };
 }
