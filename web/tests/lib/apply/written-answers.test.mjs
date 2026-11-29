@@ -75,6 +75,7 @@ Do not use this analysis as the advert.`;
   assert.match(prompt, /make it strong enough to be read on its own at the first sift/);
   assert.doesNotMatch(prompt, /- communicating and influencing:/);
   assert.match(prompt, /target 90–100% of the limit for each draft/);
+  assert.match(prompt, /q1: 225–250 words, q2: 450–500 words/);
   assert.match(prompt, /provide that many in the primary answer when supported, sharing the field's total word limit/);
   assert.equal(answerTargetWords(250), 225);
   assert.equal(answerTargetWords(133), 120);
