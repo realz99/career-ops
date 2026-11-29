@@ -83,6 +83,8 @@ export function runPlanner(opts: {
    * derived from it, never written by hand.
    */
   allowed?: string;
+  /** Inline drafting already has its evidence, so it needs less time than form discovery. */
+  timeoutMs?: number;
   /**
    * Whose command-line limit decides if the prompt must move to a file. Defaults
    * to this process's platform; exists so tests can exercise the Windows limit
@@ -108,7 +110,7 @@ export function runPlanner(opts: {
   const fencing = fencingReport({ cliId: spec.id, cliName: spec.name, capabilities: CAPS.localReadOnly });
   if (fencing.notice) log(`⚠️ ${fencing.notice}`);
   // Scale the timeout with form size (big forms = more drafting). Cap < maxDuration.
-  const killMs = Math.min(300_000, 150_000 + fieldCount * 6_000);
+  const killMs = opts.timeoutMs ?? Math.min(300_000, 150_000 + fieldCount * 6_000);
   log(`Spawning planner (timeout ${Math.round(killMs / 1000)}s)…`);
 
   return new Promise<PlannerRun>((resolve) => {
@@ -169,6 +171,7 @@ export function runPlanner(opts: {
       const e = d.toString().trim();
       if (e) log(`stderr: ${e.slice(0, 160).replace(/\s+/g, " ")}`);
     });
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
     const killer = setTimeout(() => {
       log("TIMEOUT reached → SIGTERM");
       try {
@@ -176,15 +179,18 @@ export function runPlanner(opts: {
       } catch {
         /* ignore */
       }
+      forceKill = setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
     }, killMs);
     child.on("close", (code, signal) => {
       clearTimeout(killer);
+      clearTimeout(forceKill);
       clearInterval(hb);
       spill?.cleanup?.();
       resolve({ buf, code, signal });
     });
     child.on("error", (e) => {
       clearTimeout(killer);
+      clearTimeout(forceKill);
       clearInterval(hb);
       log(`spawn error: ${e.message}`);
       spill?.cleanup?.();
