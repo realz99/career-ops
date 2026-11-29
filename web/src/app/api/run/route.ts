@@ -35,18 +35,23 @@ import { readJsonObject } from "@/lib/json-body";
 import { writeEvaluationInstructions } from "@/lib/evaluation-instructions-file.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
+import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailoring + render is heavy and multi-step
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown }>(req);
+  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown; jobDescription?: unknown }>(req);
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
-  const { kind = "evaluate", input, cliId: requestedCliId, brief } = body;
+  const { kind = "evaluate", cliId: requestedCliId, brief } = body;
   const evaluation = kind === "evaluate" ? parseEvaluationOptions(body.evaluationSections) : undefined;
   if (evaluation && !evaluation.ok) return Response.json({ error: evaluation.error }, { status: 400 });
-  if (!input || !requestedCliId) {
+  const posting = kind === "evaluate" ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
+  if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
+  const input = posting?.url ?? body.input ?? "";
+  let jobDescription = posting?.description;
+  if ((!input && !jobDescription) || !requestedCliId) {
     return new Response(JSON.stringify({ error: "input and cliId required" }), { status: 400 });
   }
   let userData: string;
@@ -224,17 +229,32 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    const prefetch = kind === "evaluate" ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    if (kind === "evaluate" && !jobDescription) {
+      const capture = await runCoreCli("capture-jd", ["--find", input, "--browser-text"], { signal: req.signal });
+      if (capture.code === 0 && capture.stdout.trim()) {
+        const saved = parseEvaluationPosting(input, capture.stdout);
+        if (saved.ok) jobDescription = saved.description;
+      }
+    }
+    const prefetch = kind === "evaluate" && !jobDescription ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    const guarded = jobDescription ? await runCoreCli("posting-guard", ["--text"], { input: jobDescription, signal: req.signal }) : null;
     // The caller went away while the JD was being read: do not start a worker for nobody.
     if (req.signal.aborted) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
       return new Response(null, { status: 499 });
     }
+    const textMarker = "\n--- text ---\n";
+    const textStart = guarded?.stdout.indexOf(textMarker) ?? -1;
+    const pastedJd = guarded?.code === 0 && textStart >= 0 ? guarded.stdout.slice(textStart + textMarker.length).trim() : null;
+    if (jobDescription && !pastedJd) {
+      if (writeToken !== null) releaseTrackerWrite(writeToken);
+      return Response.json({ error: "Could not prepare the pasted job description. No AI run was started." }, { status: 422 });
+    }
     // A partial JD must not reach a worker that could score and save it as the
     // whole posting, so refuse here instead of trusting the prompt to stop it.
     if (isTruncatedJd(prefetch?.text)) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
-      return Response.json({ error: "This posting is longer than the platform can read in full, so it was not scored. Evaluate it from your agent CLI with the job text pasted in (for example /career-ops, then paste the posting). No AI run was started." }, { status: 422 });
+      return Response.json({ error: "This posting is longer than the platform can read in full. Paste the complete advert into the Job description box on Today and try again. No AI run was started." }, { status: 422 });
     }
     const prefetchedJd = prefetch?.text ?? null;
     const closedEvidence = prefetch?.closedEvidence ?? null;
@@ -258,6 +278,7 @@ export async function POST(req: Request) {
       profile: profileRef(careerOpsRoot()),
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,
+      pastedJd,
       closedEvidence,
     });
 
@@ -549,6 +570,7 @@ export async function POST(req: Request) {
             coreRoot: resolveCodeRoot(process.cwd(), process.env),
             markdown,
             url: input,
+            jobDescription: jobDescription || undefined,
             today,
             postedAt,
             evaluationSections: evaluation?.ok ? evaluation.sections : undefined,

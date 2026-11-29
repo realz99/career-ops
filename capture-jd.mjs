@@ -265,10 +265,14 @@ export async function appendPendingRow(pipelinePath, row, url) {
 
 // Caller must hold the pipeline lock. Run capture creation only after dedup,
 // within the same critical section as the row write (no nested lock).
-function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {}) {
+function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {}, onDuplicate = () => {}) {
   const text = existsSync(pipelinePath) ? readFileSync(pipelinePath, 'utf-8') : PIPELINE_SKELETON;
 
-  if (urlAlreadyPresent(text, url)) return { appended: false, duplicate: true };
+  const existing = matchingPostingUrl(text, url);
+  if (existing) {
+    onDuplicate(existing);
+    return { appended: false, duplicate: true };
+  }
 
   const headings = [...text.matchAll(/^##[ \t].*$/gm)];
   const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
@@ -329,17 +333,20 @@ function samePosting(a, b) {
 
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
+  return Boolean(matchingPostingUrl(text, url));
+}
+
+function matchingPostingUrl(text, url) {
   return text
     .split(/\r?\n/)
     .filter((line) => /^\s*-\s*\[[ xX!]\]/.test(line))
-    .some((line) => {
+    .map((line) => {
       const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
       // Completed evaluations prefix the URL with a report number; expired
       // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
       const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-      const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-      return samePosting(cell, url);
-    });
+      return (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
+    }).find((cell) => samePosting(cell, url));
 }
 
 /**
@@ -449,11 +456,16 @@ export async function captureJd(input = {}) {
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
   const appended = await withPipelineLock(pipelinePath, () =>
     appendPendingRowUnlocked(pipelinePath, row, url, () => {
-      if (!text.trim()) return;
+      if (!name) return;
       mkdirSync(jdsDir, { recursive: true });
       capturePath = path.join(jdsDir, name);
       atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
       files.push(capturePath);
+    }, (existingUrl) => {
+      if (!input.addMissingText || !name || findCaptureForUrl(jdsDir, existingUrl)) return;
+      mkdirSync(jdsDir, { recursive: true });
+      capturePath = path.join(jdsDir, captureName({ company, role, url: existingUrl, date }));
+      atomicWrite(capturePath, captureBody({ url: existingUrl, company, role, date, text }), { followSymlinks: false });
     }));
   if (appended.appended) files.unshift(pipelinePath);
 
@@ -515,6 +527,8 @@ Usage:
 Flags:
   --url <url>        Required. Posting URL (http/https only).
   --text-file <path> JD text from a file; '-' reads stdin.
+  --add-missing-text Save text for an existing row if it has no archive.
+  --browser-text     With --find, print only the text of a browser capture.
   --company <name>   Override the derived company.
   --role <name>      Override the derived role.
   --title <text>     Page title, used to derive company and role.
@@ -553,8 +567,11 @@ async function main(argv) {
   // Exit 0 with empty output is "no capture", so a caller needs no error handling.
   if (flags.find) {
     const root = getCareerOpsRoot();
-    const found = findCaptureForUrl(path.join(root, 'jds'), String(flags.find));
-    if (found) console.log(flags.json ? JSON.stringify(found) : found.path);
+    const found = findCaptureForUrl(path.join(root, 'jds'), String(flags.find), flags['browser-text'] ? { extensions: ['.md'] } : undefined);
+    if (found && flags['browser-text']) {
+      const [, metadata, jd] = /^([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(readFileSync(found.path, 'utf8')) || [];
+      if (metadata?.includes('(career-ops capture)') && jd?.trim()) console.log(jd.trim());
+    } else if (found) console.log(flags.json ? JSON.stringify(found) : found.path);
     return 0;
   }
 
@@ -589,6 +606,7 @@ async function main(argv) {
     company: typeof flags.company === 'string' ? flags.company : '',
     role: typeof flags.role === 'string' ? flags.role : '',
     commit: Boolean(flags.commit),
+    addMissingText: flags['add-missing-text'] === true,
     push: flags.push === true,
   });
 

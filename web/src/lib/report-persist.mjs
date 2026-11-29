@@ -224,10 +224,10 @@ function spawnScript({ spawnFn, execPath, root, cwd = root, script, args = [], i
  * the sentinel. Never throws: the caller routes `{ok:false}` through the same
  * honesty gate as every other evaluate failure.
  *
- * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, markdown: string, url: string, today: string, postedAt?: string, evaluationSections?: string[]}} args
+ * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, markdown: string, url: string, today: string, postedAt?: string, evaluationSections?: string[], jobDescription?: string}} args
  * @returns {Promise<{ok: true, num: string, reportFile: string, warnings: string[]} | {ok: false, error: string}>}
  */
-export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = root, markdown, url, today, postedAt, evaluationSections = undefined }) {
+export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = root, markdown, url, today, postedAt, evaluationSections = undefined, jobDescription = undefined }) {
   const evaluation = parseEvaluationOptions(evaluationSections);
   if (!evaluation.ok) return { ok: false, error: evaluation.error };
   if (!evaluation.full) {
@@ -313,6 +313,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     script: "persist-evaluation-report.mjs",
     input: JSON.stringify({
       markdown,
+      jobDescription,
       num,
       today,
       company: meta.company,

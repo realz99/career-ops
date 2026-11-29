@@ -4,7 +4,7 @@
  *
  * Write one evaluation report and one headed tracker-addition TSV.
  * Stdin is one JSON object:
- * { markdown, num, today, company, role, score, via, url, notes, reportFile }
+ * { markdown, num, today, company, role, score, via, url, notes, reportFile, jobDescription? }
  *
  * The web app validates the report, reserves the number, and merges.
  * This script does neither. It writes under the process cwd, which the
@@ -18,6 +18,7 @@ import { tryAcquireDirLockSync, releaseOrWarn } from "./lib/dir-lock.mjs";
 import path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { isPostingUrl, trackerTsvLine } from "./lib/tracker-addition.mjs";
+import { JD_HEADING_RE, withJdArchiveSection } from "./lib/jd-archive-section.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const NUM_RE = /^\d{3,}$/;
@@ -36,6 +37,24 @@ function textProblem(name, value) {
   return null;
 }
 
+function archivePastedPosting(markdown, url, description) {
+  const bodyStart = markdown.search(/^##\s|^---\s*$/m);
+  const cut = bodyStart < 0 ? markdown.length : bodyStart;
+  let header = markdown.slice(0, cut).trimEnd();
+  for (const [field, value] of [
+    ["URL", url || "—"],
+    ["Verification", "unconfirmed (pasted job description)"],
+  ]) {
+    const line = `**${field}:** ${value}`;
+    const existing = new RegExp(`^\\*\\*${field}:\\*\\*[^\\n]*`, "im");
+    header = existing.test(header) ? header.replace(existing, () => line) : `${header}\n${line}`;
+  }
+  const body = markdown.slice(cut);
+  const archive = JD_HEADING_RE.exec(body);
+  const posted = archive && /^\s*(Posted:[ \t]+[^\r\n]+)/i.exec(body.slice(archive.index + archive[0].length));
+  return withJdArchiveSection(`${header}\n\n${body}`, `${posted?.[1] || "Posted: not visible in source"}\n\n${description}`);
+}
+
 /**
  * @param {string} root
  * @param {object} payload
@@ -46,11 +65,14 @@ export function writeEvaluationArtifacts(root, payload, fsImpl = fs) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return fail("expected one JSON object");
   }
-  const { markdown, num, today, company, role, score, notes, reportFile } = payload;
+  const { markdown, num, today, company, role, score, notes, reportFile, jobDescription } = payload;
   const via = payload.via == null || payload.via === "" ? null : payload.via;
   const url = payload.url == null || payload.url === "" ? "" : payload.url;
 
   if (typeof markdown !== "string" || markdown.length === 0) return fail("markdown is required");
+  if (jobDescription !== undefined && (typeof jobDescription !== "string" || !jobDescription.trim())) {
+    return fail("jobDescription must contain the pasted posting text");
+  }
   if (typeof num !== "string" || !NUM_RE.test(num)) return fail(`unusable report number "${num}"`);
   if (typeof today !== "string" || !ISO_DATE_RE.test(today)) return fail(`invalid evaluation date "${today}"`);
   if (typeof reportFile !== "string" || path.basename(reportFile) !== reportFile || reportFile.includes("..")) {
@@ -98,7 +120,8 @@ export function writeEvaluationArtifacts(root, payload, fsImpl = fs) {
     fsImpl.mkdirSync(additionsDir, { recursive: true });
     lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000, createParent: true });
     if (!lock) throw new Error(`report is busy: ${reportPath}; retry the save`);
-    writeNew(fsImpl, reportPath, markdown, attempted);
+    const report = jobDescription ? archivePastedPosting(markdown, url, jobDescription) : markdown;
+    writeNew(fsImpl, reportPath, report, attempted);
     writeNew(fsImpl, tsvPath, tsv, attempted);
   } catch (err) {
     const cleanupError = cleanupNew(fsImpl, attempted);
