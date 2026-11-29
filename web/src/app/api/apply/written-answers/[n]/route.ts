@@ -3,7 +3,7 @@ import path from "node:path";
 import { runPlanner } from "@/lib/apply/planner";
 import { isAiDirectedField } from "@/lib/apply/ai-directed-field.mjs";
 import { applicationAdvert, MAX_EXPERIENCE_NOTES, parseWrittenQuestions, reviewWrittenAnswers, writtenAnswerPrompt } from "@/lib/apply/written-answers.mjs";
-import { careerOpsRoot, findApplication, readLanguageConfig, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, readReport } from "@/lib/career-ops";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -12,6 +12,13 @@ import { parseReport } from "@/lib/format";
 
 export const runtime = "nodejs";
 export const maxDuration = 160;
+
+function optionalEvidence(file: string) {
+  return readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+}
 
 export async function POST(req: Request, { params }: { params: Promise<{ n: string }> }) {
   const { n } = await params;
@@ -39,35 +46,30 @@ export async function POST(req: Request, { params }: { params: Promise<{ n: stri
   const cwd = careerOpsRoot();
   let cv: string;
   let profile: string;
+  let projectEvidence: string;
   try {
-    [cv, profile] = await Promise.all([
-      readFile(path.join(cwd, "cv.md"), "utf8"),
-      readFile(profilePath(cwd), "utf8").catch((error) => {
-        if (error.code === "ENOENT") return "";
-        throw error;
-      }),
+    [cv, profile, projectEvidence] = await Promise.all([
+      optionalEvidence(path.join(cwd, "cv.md")),
+      optionalEvidence(profilePath(cwd)),
+      optionalEvidence(path.join(cwd, "article-digest.md")),
     ]);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return Response.json({ error: "Add your master CV before drafting answers." }, { status: 422 });
-    }
-    return Response.json({ error: "Career Ops could not read your CV or profile." }, { status: 500 });
+  } catch {
+    return Response.json({ error: "Career Ops could not read your career evidence files." }, { status: 500 });
   }
   // A standard Career Ops CV starts with a personal/contact header. The
   // application answers only need the professional sections that follow it.
-  const firstSection = cv.search(/^##\s+\S/m);
-  if (firstSection > 0) cv = cv.slice(firstSection);
-  if (!cv.trim()) return Response.json({ error: "Add work evidence to your master CV first." }, { status: 422 });
+  cv = cv.replace(/^#\s+(?:CV|Résumé|Resume)\b[^\n]*\n(?:[ \t]*\r?\n|[ \t]*\*\*(?:Location|Email|Phone|LinkedIn|Address)\b[^\n]*\n)*/i, "");
+  if (![cv, profile, projectEvidence, notes].some((source) => source.trim())) {
+    return Response.json({ error: "Add an example in your experience notes, CV or career profile to start drafting." }, { status: 422 });
+  }
+  const sources = { cv, profile, projectEvidence, notes };
 
   const prompt = writtenAnswerPrompt({
     questions: draftable,
     star: body.star,
     role: [app?.role, app?.company].filter(Boolean).join(" at ") || parseReport(report?.content ?? "").title || "",
     jobDescription: applicationAdvert(report?.content ?? ""),
-    cv,
-    profile,
-    notes,
-    language: readLanguageConfig().output,
+    ...sources,
   });
   const result = await runPlanner({
     cliId: resolved.spec.id,
@@ -82,13 +84,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ n: stri
     allowed: "Read",
   });
   if (result.refused) return Response.json({ error: result.refused }, { status: 422 });
-  if (result.signal) return Response.json({ error: "Drafting stopped before it finished. Try fewer questions at once." }, { status: 504 });
-  const { obj } = extractJsonObject(result.buf);
-  if (result.code !== 0 || !obj) {
+  const { obj, truncated } = extractJsonObject(result.buf);
+  const drafts = obj ? reviewWrittenAnswers(parsed.questions, obj, sources) : null;
+  const interrupted = result.code !== 0 || truncated;
+  if (!drafts || (interrupted && !drafts.some(({ answer }) => answer))) {
+    if (result.signal) return Response.json({ error: "Drafting stopped before an answer finished. Try fewer questions at once." }, { status: 504 });
     return Response.json({ error: "The AI CLI did not return draft answers. Check its connection in Config and try again." }, { status: 502 });
   }
   return Response.json({
-    drafts: reviewWrittenAnswers(parsed.questions, obj, { cv, profile, notes }),
-    notice: cliSubstitutionNotice(resolved),
+    drafts,
+    notice: [cliSubstitutionNotice(resolved), interrupted && "Drafting ended early. Completed answers are shown below."].filter(Boolean).join(" "),
   });
 }
