@@ -84,8 +84,6 @@ test("a clean exit with no stdout and no stderr keeps the generic message", asyn
   const events = await streamedEvents(t, { stderr: [], code: 0 });
   const error = events.find((event) => event.type === "error");
   assert.ok(error, `expected an error event, got ${JSON.stringify(events)}`);
-  assert.equal(
-    error.msg,
-    "The CLI returned nothing. (career-ops is best on Claude Code.)",
-  );
+  // The message also says what was kept of the posting (posting-keeper.mjs).
+  assert.ok(error.msg.startsWith("The CLI returned nothing. (career-ops is best on Claude Code.) "), error.msg);
 });

@@ -37,10 +37,19 @@ import { writeEvaluationInstructions } from "@/lib/evaluation-instructions-file.
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
 import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
+import { createPostingKeeper } from "@/lib/posting-keeper.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailoring + render is heavy and multi-step
+
+/** A run that ended without a report says what was kept of its posting. */
+function withKeptNote(obj: unknown, note: string): unknown {
+  const ev = obj as { type?: string; msg?: unknown; message?: unknown };
+  if (note && ev.type === "error" && typeof ev.msg === "string") return { ...ev, msg: `${ev.msg} ${note}` };
+  if (note && ev.type === "gated" && typeof ev.message === "string") return { ...ev, message: `${ev.message} ${note}` };
+  return obj;
+}
 
 export async function POST(req: Request) {
   const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown; jobDescription?: unknown }>(req);
@@ -59,6 +68,20 @@ export async function POST(req: Request) {
     input = csj.url;
     jobDescription = csj.description;
   }
+  // Keep the posting before anything below can refuse or fail the run.
+  const keeper = createPostingKeeper(runCoreCli);
+  let userRootOk = false;
+  const respond = async (run: () => Promise<Response>): Promise<Response> => {
+    const res = await run();
+    // Refused before a worker started: keep at least the link, and say so.
+    if (kind !== "evaluate" || res.ok || !userRootOk) return res;
+    if (!keeper.kept && input) await keeper.keepLink(input);
+    if (!keeper.note || res.status === 499) return res;
+    const refusal = await res.json().catch(() => null);
+    if (!refusal || typeof refusal.error !== "string") return Response.json({ error: keeper.note }, { status: res.status });
+    return Response.json({ ...refusal, error: `${refusal.error} ${keeper.note}` }, { status: res.status });
+  };
+  return respond(async () => {
   if ((!input && !jobDescription) || !requestedCliId) {
     return new Response(JSON.stringify({ error: "input and cliId required" }), { status: 400 });
   }
@@ -79,6 +102,8 @@ export async function POST(req: Request) {
       headers: { "Content-Type": "application/json" },
     });
   }
+  userRootOk = true;
+  if (kind === "evaluate" && jobDescription) await keeper.keepText(input, jobDescription);
   const resolved = resolveCliOrFallback(requestedCliId);
   if (!resolved) {
     return new Response(JSON.stringify(cliUnavailableError(requestedCliId)), {
@@ -241,7 +266,10 @@ export async function POST(req: Request) {
       const capture = await runCoreCli("capture-jd", ["--find", input, "--browser-text"], { signal: req.signal });
       if (capture.code === 0 && capture.stdout.trim()) {
         const saved = parseEvaluationPosting(input, capture.stdout);
-        if (saved.ok) jobDescription = saved.description;
+        if (saved.ok) {
+          jobDescription = saved.description;
+          keeper.alreadyKept();
+        }
       }
     }
     // A CSJ link alone cannot be read (human check page), so ask for the paste now
@@ -251,6 +279,11 @@ export async function POST(req: Request) {
       return Response.json({ error: CSJ_PASTE_MESSAGE }, { status: 422 });
     }
     const prefetch = kind === "evaluate" && !jobDescription ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    // Read from the posting: keep it too. Nothing readable: keep the link.
+    if (kind === "evaluate" && !jobDescription && input) {
+      if (prefetch?.text && !isTruncatedJd(prefetch.text)) await keeper.keepText(input, prefetch.text, { fetched: true });
+      if (!keeper.kept) await keeper.keepLink(input);
+    }
     const guarded = jobDescription ? await runCoreCli("posting-guard", ["--text"], { input: jobDescription, signal: req.signal }) : null;
     // The caller went away while the JD was being read: do not start a worker for nobody.
     if (req.signal.aborted) {
@@ -428,7 +461,7 @@ export async function POST(req: Request) {
       const send = (obj: unknown) => {
         if (closed) return;
         try {
-          controller.enqueue(enc.encode(JSON.stringify(obj) + "\n"));
+          controller.enqueue(enc.encode(JSON.stringify(withKeptNote(obj, keeper.note)) + "\n"));
         } catch {
           // The client is gone. Stop the heartbeat here rather than waiting for
           // close(): the child can still run for minutes (maxDuration 800s), and
@@ -451,6 +484,7 @@ export async function POST(req: Request) {
       const fencing = fencingReport({ cliId, cliName: spec.name, capabilities: capabilitiesFor(kind) });
       if (fencing.notice) send({ type: "status", label: fencing.notice });
       if (substitution) send({ type: "status", label: substitution });
+      if (keeper.note) send({ type: "status", label: keeper.note });
       // Time-based keepalive. The stream is silent whenever the agent is thinking
       // or inside a long tool call, and in pdf mode it is silent for the whole
       // 15-25 KB <<cv-html>> envelope (cvFilter swallows every byte). Measured
@@ -821,5 +855,6 @@ export async function POST(req: Request) {
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
     },
+  });
   });
 }
