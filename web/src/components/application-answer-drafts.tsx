@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Copy, ListChecks, Loader2 } from "lucide-react";
 import { CostBadge } from "@/components/cost/cost-badge";
-import { answerWordCount, DEFAULT_ANSWER_LIMIT, MAX_QUESTION_TEXT, parseWrittenQuestions, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
+import { answerWordCount, MAX_QUESTION_TEXT, parseWrittenQuestions, type WrittenAnswer } from "@/lib/apply/written-answers.mjs";
 import { resolveCliId } from "@/lib/saved-cli";
 
 const fieldClass = "rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand/50 focus:outline-none";
@@ -12,7 +12,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [questions, setQuestions] = useState(() => suggested.join("\n"));
-  const [wordLimit, setWordLimit] = useState(String(DEFAULT_ANSWER_LIMIT));
+  const [wordLimit, setWordLimit] = useState("");
   const [star, setStar] = useState(suggested.length > 0);
   const [drafts, setDrafts] = useState<WrittenAnswer[] | null>(null);
   const [working, setWorking] = useState(false);
@@ -27,7 +27,8 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
     setError("");
     setNotice("");
     setCopied("");
-    const parsed = parseWrittenQuestions(questions, Number(wordLimit));
+    const limit = wordLimit.trim() === "" ? null : Number(wordLimit);
+    const parsed = parseWrittenQuestions(questions, limit);
     if (!parsed.questions) {
       setError(parsed.error ?? "Enter your application questions.");
       return;
@@ -40,7 +41,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
       const response = await fetch(`/api/apply/written-answers/${encodeURIComponent(application)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cliId, questions, wordLimit: Number(wordLimit), star }),
+        body: JSON.stringify({ cliId, questions, wordLimit: limit, star }),
         signal: AbortSignal.timeout(145_000),
       });
       const result = await response.json().catch(() => null);
@@ -79,7 +80,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
               Application questions
               <span className="mt-1 block text-xs font-normal text-muted">
                 {suggested.length > 0 && "Behaviours from the saved advert are filled in. "}
-                Enter one question per line. Add “(150 words)” to set a different limit for any question.
+                Enter one question per line. Add “(150 words)” to set that question’s limit.
               </span>
               <textarea className={`${fieldClass} mt-1 w-full`} rows={4} required maxLength={MAX_QUESTION_TEXT}
                 placeholder="Describe a time you improved the quality of a service."
@@ -87,8 +88,8 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
             </label>
             <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
               <label className="flex items-center gap-2 text-sm">
-                Words per answer
-                <input type="number" required min={1} max={1000} step={1} value={wordLimit} disabled={working}
+                Shared word limit (optional)
+                <input type="number" min={1} step={1} value={wordLimit} disabled={working}
                   onChange={(event) => setWordLimit(event.target.value)} className={`${fieldClass} w-24`} />
               </label>
               <label className="flex min-h-9 items-center gap-2 text-sm">
@@ -112,7 +113,7 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
               <p className="text-sm text-muted">Review each draft for accuracy before you copy it into the form.</p>
               {drafts.map((draft) => {
                 const count = answerWordCount(draft.answer);
-                const overLimit = count > draft.wordLimit;
+                const overBy = draft.wordLimit === null ? 0 : Math.max(0, count - draft.wordLimit);
                 return (
                   <div key={draft.id} className="rounded-xl border border-border p-3">
                     <label className="block text-sm font-medium">
@@ -127,10 +128,10 @@ export function ApplicationAnswerDrafts({ application, suggested }: { applicatio
                         }} />
                     </label>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p id={`${panelId}-${draft.id}-count`} className={`text-xs ${overLimit ? "text-red-700 dark:text-red-400" : "text-muted"}`}>
-                        {count} / {draft.wordLimit} words{overLimit ? ` · Cut ${count - draft.wordLimit} to copy` : ""}
+                      <p id={`${panelId}-${draft.id}-count`} className={`text-xs ${overBy > 0 ? "text-red-700 dark:text-red-400" : "text-muted"}`}>
+                        {count}{draft.wordLimit === null ? "" : ` / ${draft.wordLimit}`} words{overBy > 0 ? ` · Cut ${overBy} to copy` : ""}
                       </p>
-                      <button type="button" disabled={working || !count || overLimit} onClick={() => void copy(draft)}
+                      <button type="button" disabled={working || !count || overBy > 0} onClick={() => void copy(draft)}
                         aria-label={`${copied === draft.id ? "Copied" : "Copy answer for"} ${draft.label}`}
                         className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted hover:text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
                         <Copy aria-hidden className="size-3.5" /> {copied === draft.id ? "Copied" : "Copy answer"}

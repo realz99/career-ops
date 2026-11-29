@@ -33,8 +33,15 @@ test("handles a shared limit and individual overrides, rejecting malformed limit
   ]);
   assert.equal(answerWordCount("  I checked twenty-one\n\nrecords.  "), 4);
   assert.ok(parseWrittenQuestions("", 250).error);
-  assert.ok(parseWrittenQuestions("What did you do? (1001 words)", 250).error);
+  assert.equal(parseWrittenQuestions("What did you do? (1,500 words)", 250).questions[0].wordLimit, 1500);
+  assert.ok(parseWrittenQuestions("What did you do? (0 words)", 250).error);
   assert.ok(parseWrittenQuestions("Question", 1.5).error);
+});
+
+test("with a blank shared limit, only questions with a manual limit have a cap", () => {
+  const { questions } = parseWrittenQuestions("Quality Service (250 words)\nWhy apply?", null);
+  assert.equal(questions[0].wordLimit, 250);
+  assert.equal(questions[1].wordLimit, null);
 });
 
 test("keeps question and advert text in data and gives the model an inline STAR and Humanizer brief", () => {
