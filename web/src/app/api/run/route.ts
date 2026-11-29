@@ -21,6 +21,7 @@ import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
+import { CSJ_PASTE_MESSAGE, prepareCsjPosting } from "@/lib/csj-posting";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -49,8 +50,15 @@ export async function POST(req: Request) {
   if (evaluation && !evaluation.ok) return Response.json({ error: evaluation.error }, { status: 400 });
   const posting = kind === "evaluate" ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
   if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
-  const input = posting?.url ?? body.input ?? "";
+  let input = posting?.url ?? body.input ?? "";
   let jobDescription = posting?.description;
+  // Civil Service Jobs: the advert's stable link, and the pasted page's key
+  // fields lifted into a header (core csj-advert.mjs). Other postings pass through.
+  const csj = kind === "evaluate" ? await prepareCsjPosting(input, jobDescription, req.signal) : null;
+  if (csj?.csj) {
+    input = csj.url;
+    jobDescription = csj.description;
+  }
   if ((!input && !jobDescription) || !requestedCliId) {
     return new Response(JSON.stringify({ error: "input and cliId required" }), { status: 400 });
   }
@@ -235,6 +243,12 @@ export async function POST(req: Request) {
         const saved = parseEvaluationPosting(input, capture.stdout);
         if (saved.ok) jobDescription = saved.description;
       }
+    }
+    // A CSJ link alone cannot be read (human check page), so ask for the paste now
+    // instead of letting the worker fail on the check page.
+    if (kind === "evaluate" && !jobDescription && csj?.csj) {
+      if (writeToken !== null) releaseTrackerWrite(writeToken);
+      return Response.json({ error: CSJ_PASTE_MESSAGE }, { status: 422 });
     }
     const prefetch = kind === "evaluate" && !jobDescription ? await prefetchJd(input, runCoreCli, req.signal) : null;
     const guarded = jobDescription ? await runCoreCli("posting-guard", ["--text"], { input: jobDescription, signal: req.signal }) : null;
