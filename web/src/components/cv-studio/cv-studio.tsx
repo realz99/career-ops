@@ -275,17 +275,22 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
     try {
       revRef.current += 1;
       const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
-      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
+      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; edits?: StudioEdits; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
+      const published = body.edits ?? sent;
+      const publishedJson = JSON.stringify(published);
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
+      if (body.edits && publishedJson !== serialized && latestEdits.current === sent) {
+        recordEdit({ type: "replace", edits: published });
+      }
       if (wrote) {
-        savedJsonRef.current = serialized;
+        savedJsonRef.current = publishedJson;
         autosaveUncertainRef.current = false;
         setAutosaveError(null);
       }
-      if (shouldPutAfterPost(wrote, serialized, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
+      if (shouldPutAfterPost(wrote, publishedJson, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
       if (body.superseded) {
         publishStatus({ kind: "failed", error: "A newer edit was saved while this one was sending. Save again to export the latest." });
         return;
@@ -293,7 +298,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       if (!r.ok || !body.pdf) {
         publishRejected(true);
         publishStatus({ kind: "failed", error: SAVE_ERRORS[body.error ?? ""] ?? body.error ?? "Saving failed." });
-      } else if (latestEdits.current !== sent) {
+      } else if (latestEdits.current !== published) {
         publishRejected(false);
         publishStatus({ kind: "outdated", pdf: body.pdf });
       } else {
@@ -308,7 +313,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
     }
-  }, [putEdits, send]);
+  }, [putEdits, recordEdit, send]);
 
   useEffect(() => {
     const undoShortcut = (event: KeyboardEvent) => {

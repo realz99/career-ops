@@ -10,13 +10,14 @@ import { atomicWrite, atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { matchesTailoredCv, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
-import { markTrackerReady, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
+import { MAX_TRIM_ATTEMPTS } from "@/lib/cv-trim.mjs";
+import { markTrackerReady, OVERFLOW_DRAFT_RE, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
 import { escapeHtml, htmlText, parseBlocks, renderBlocks, type BlockTree } from "./html-blocks.mjs";
 import { parseBaseCv } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
-import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
+import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, trimStudioEdits, type StudioDoc, type StudioEdits } from "./studio.mjs";
 import { refreshReportForCompleteCoverage, updateTrackerScore } from "./report-refresh.mjs";
 
 const EDITED_SUFFIX = "-edited";
@@ -273,7 +274,7 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string,
   return { claims, warning: voice.voiceDashWarning(issues) };
 }
 
-export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } } | { ok: false; error: string };
+export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[]; edits: StudioEdits; verdict?: { score: string; decision: string } } | { ok: false; error: string };
 
 function profileConfirmsUkWorkAuthorisation(root: string) {
   try {
@@ -327,8 +328,9 @@ function refreshEvaluationAfterSave(load: Extract<StudioLoad, { ok: true }>, key
  */
 export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, edits: StudioEdits): Promise<RenderOutcome> {
   const root = careerOpsRoot();
-  const { view, added, coverage } = resolveStudio(load.doc, edits);
-  const html = renderBlocks(load.tree, view, { added });
+  let finalEdits = edits;
+  let resolved = resolveStudio(load.doc, finalEdits);
+  let html = renderBlocks(load.tree, resolved.view, { added: resolved.added });
   const outDir = path.join(root, "output");
   const editedStem = path.join(outDir, load.file.replace(/\.html$/i, EDITED_SUFFIX));
   const editedHtml = `${editedStem}.html`;
@@ -338,7 +340,23 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
   // The HTML builder declares the sheet through its body width. A plain
   // template may have no @page size rule until the PDF renderer adds it.
   const format = /(?:\bsize:\s*a4\b|\bmax-width:\s*210mm\b)/i.test(html) ? "a4" : "letter";
-  const render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+  const coreRoot = resolveCodeRoot(process.cwd(), process.env);
+  let render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+  const trimWarnings: string[] = [];
+  for (let attempt = 1; !render.delivered && attempt <= MAX_TRIM_ATTEMPTS; attempt++) {
+    const over = /CV is \d+ pages?; the allowed maximum is \d+ pages?\./.exec(render.stderr)?.[0];
+    if (!over) break;
+    const trimmed = trimStudioEdits(load.doc, edits, attempt);
+    if (!trimmed.removed.length) break;
+    finalEdits = trimmed.edits;
+    resolved = resolveStudio(load.doc, finalEdits);
+    html = renderBlocks(load.tree, resolved.view, { added: resolved.added });
+    const draft = OVERFLOW_DRAFT_RE.exec(render.stderr)?.[1];
+    if (draft && path.dirname(path.resolve(draft)) === outDir) fs.rmSync(path.resolve(draft), { force: true });
+    atomicWrite(editedHtml, html);
+    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+    trimWarnings.push(`${over} Trimmed to fit (attempt ${attempt}): removed ${trimmed.removed.length} lower-priority bullet(s).`);
+  }
   // A render over a warn-only page budget exits 0 but leaves nothing at
   // editedPdf (the PDF went to a sibling .overflow.pdf draft, #6377), so the
   // exit code alone would keep an HTML and mark the tracker ready for a PDF
@@ -348,10 +366,11 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
     else atomicWrite(editedHtml, previousHtml);
     return { ok: false, error: undeliveredRenderError(render, editedPdf) };
   }
-  const warnings = render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean);
+  const warnings = [...trimWarnings, ...render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean)];
+  saveEdits(load.reportNum, finalEdits);
   const mark = await markTrackerReady({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, reportNum: load.reportNum });
   if (!mark.ok) warnings.push(`PDF rendered, but the tracker's PDF column was not updated${mark.data?.error ? `: ${mark.data.error}` : "."}`);
-  const verdict = refreshEvaluationAfterSave(load, coverage.present, coverage.present.length + coverage.missing.length);
+  const verdict = refreshEvaluationAfterSave(load, resolved.coverage.present, resolved.coverage.present.length + resolved.coverage.missing.length);
   const index = await pdfPathStatusForReport(load.reportNum);
-  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings, ...(verdict ? { verdict } : {}) };
+  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings, edits: finalEdits, ...(verdict ? { verdict } : {}) };
 }

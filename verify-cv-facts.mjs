@@ -43,9 +43,9 @@ const DEFAULT_SOURCES = [join(DATA_ROOT, 'cv.md'), join(DATA_ROOT, 'article-dige
 const DEFAULT_CONFIG = join(DATA_ROOT, 'config', 'cv-facts.json');
 const TOOL_PROSE_WORDS = new Set([
   'a', 'an', 'and', 'at', 'built', 'by', 'containerized', 'deployment',
-  'deployments', 'delivery', 'diagnosing', 'efficiency', 'feedback', 'for', 'from', 'improve',
+  'ceremonies', 'deployments', 'delivery', 'diagnosing', 'efficiency', 'feedback', 'for', 'from', 'impediments', 'improve',
   'improving', 'in', 'of', 'on', 'on-time', 'operations', 'production', 'project',
-  'recurring', 'resolving', 'submission', 'team', 'the', 'to', 'using', 'with',
+  'planning', 'recurring', 'resolving', 'risks', 'submission', 'team', 'teams', 'the', 'to', 'using', 'with',
 ]);
 // Words that are prose only when they are the whole fragment, in any case.
 // "not just using AI, building for it" leaves "building" alone after the

@@ -17,6 +17,7 @@ import {
   resolveStudio,
   restoredId,
   studioReducer,
+  trimStudioEdits,
   UNDO_LIMIT,
   wordDiff,
 } from "../../src/lib/cv-studio/studio.mjs";
@@ -252,6 +253,22 @@ test("using the original wording, hiding, and restoring change the render and th
   ]);
   assert.equal(htmlText(html).includes("Kubernetes"), false);
   assert.deepEqual(coverage, { present: ["MLOps", "Kafka", "on-call"], missing: ["Kubernetes", "Python"], pct: 60 });
+});
+
+test("page-budget trimming keeps generated ATS bullets and one bullet in every role", () => {
+  const { doc } = studio();
+  const edits = studioReducer(emptyEdits("h1"), {
+    type: "use",
+    id: "s2i0b2",
+    use: { kind: "custom", text: "Applied Python analysis to the delivery evidence.", keywords: ["Python"] },
+  }, doc);
+  const trimmed = trimStudioEdits(doc, edits, 1);
+  assert.equal(trimmed.removed.length, 2);
+  assert.equal(trimmed.edits.hidden.includes("s2i0b2"), false);
+  const view = resolveStudio(doc, trimmed.edits).view;
+  for (const item of doc.sections.find((section) => section.kind === "experience").items) {
+    assert.ok(item.bullets.some((bullet) => !view.hidden.has(bullet.id)));
+  }
 });
 
 test("moving a bullet reorders it in the render", () => {

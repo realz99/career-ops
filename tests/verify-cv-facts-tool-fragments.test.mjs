@@ -38,6 +38,13 @@ try {
   };
   const toolValues = text => factClaims(text).filter(claim => claim.kind === 'tool').map(claim => claim.value);
 
+  const deliveryProse = toolValues('Assessed how process changes affected operational teams, using delivery frameworks to raise risks and impediments with the teams responsible for delivery.');
+  if (deliveryProse.length === 0) pass('delivery risks and impediments are not read as software');
+  else fail(`delivery risks and impediments were read as tools: ${JSON.stringify(deliveryProse)}`);
+  const agileProse = toolValues('Planned delivery using Agile planning and Agile ceremonies with multidisciplinary teams.');
+  if (agileProse.length === 0) pass('Agile planning and ceremonies are not read as software');
+  else fail(`Agile working practices were read as tools: ${JSON.stringify(agileProse)}`);
+
   const javaOnly = '- Built services using Java.';
   const javaAndKubernetes = '- Built services using Java and Kubernetes.';
 

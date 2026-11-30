@@ -352,6 +352,61 @@ export function resolveStudio(doc, edits) {
   };
 }
 
+const STUDIO_TRIM_COUNTS = [6, 10, 14];
+
+/**
+ * Hide lower-priority experience bullets when an edited CV exceeds its page
+ * budget. Generated ATS bullets and the last visible bullet in every role stay.
+ * Each attempt starts from the user's edits and applies a progressively larger
+ * trim, so a retry never accumulates duplicate removals.
+ *
+ * @param {StudioDoc} doc
+ * @param {StudioEdits} edits
+ * @param {number} attempt 1-based
+ * @returns {{edits: StudioEdits, removed: string[]}}
+ */
+export function trimStudioEdits(doc, edits, attempt) {
+  const target = STUDIO_TRIM_COUNTS[Math.min(Math.max(attempt, 1), STUDIO_TRIM_COUNTS.length) - 1];
+  const hidden = new Set(edits.hidden);
+  const view = resolveStudio(doc, edits).view;
+  const remaining = new Map();
+  const candidates = [];
+
+  for (const section of doc.sections) {
+    if (section.kind !== "experience" || view.hidden.has(section.id)) continue;
+    section.items.forEach((item, roleIndex) => {
+      if (view.hidden.has(item.id)) return;
+      const visible = item.bullets.filter((bullet) => !view.hidden.has(bullet.id));
+      remaining.set(item.id, visible.length);
+      visible.forEach((bullet, bulletIndex) => {
+        if (edits.use[bullet.id]?.kind === "custom") return;
+        candidates.push({
+          id: bullet.id,
+          item: item.id,
+          roleIndex,
+          bulletIndex,
+          keywords: bulletShown(bullet, edits).keywords.length,
+        });
+      });
+    });
+  }
+
+  candidates.sort((a, b) => a.keywords - b.keywords || b.roleIndex - a.roleIndex || b.bulletIndex - a.bulletIndex);
+  const removed = [];
+  for (const candidate of candidates) {
+    if (removed.length >= target) break;
+    if ((remaining.get(candidate.item) ?? 0) <= 1) continue;
+    hidden.add(candidate.id);
+    remaining.set(candidate.item, (remaining.get(candidate.item) ?? 1) - 1);
+    removed.push(candidate.id);
+  }
+
+  return {
+    edits: removed.length ? { ...edits, hidden: [...hidden] } : edits,
+    removed,
+  };
+}
+
 /**
  * Word-level diff for the inline before and after view.
  *
