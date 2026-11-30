@@ -451,8 +451,10 @@ export function newCompletedReportNum(beforeEntries, afterEntries) {
 // Graceful-SIGTERM budget (ms) for a run, kept safely under the route's 800s
 // maxDuration. pdf reserves headroom for its post-agent Chromium render.
 // evaluate reserves 60s for report-persist (write the report, merge the
-// tracker, release the sentinel), which runs after the agent. Other kinds
-// have no post-agent phase, so they keep nearly the whole budget. The old
+// tracker, release the sentinel), which runs after the agent. Cover drafting
+// uses only local evidence and gets a short bound so repeated tool calls cannot
+// leave its button spinning. Other kinds have no post-agent phase, so they keep
+// nearly the whole budget. The old
 // 285s evaluate floor killed real evaluations mid-run — ~25 Bash calls plus web
 // searches routinely run longer — and the kill then misreported as "didn't save
 // a report" (#3124).
@@ -460,6 +462,7 @@ export const RUN_MAX_DURATION_S = 800;
 export function killMsForKind(kind) {
   if (kind === "pdf") return 600_000;
   if (kind === "evaluate") return 740_000;
+  if (kind === "cover") return 120_000;
   return 780_000;
 }
 

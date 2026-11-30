@@ -3,6 +3,7 @@ import { readJsonObject } from "@/lib/json-body";
 import { keywordsInText, loadStudio, missingDataFolderMessage, unsupportedRewriteClaims } from "@/lib/cv-studio/server";
 import { runRewrite } from "@/lib/cv-studio/rewrite-run";
 import { buildRewritePrompt, MAX_INSTRUCTION, parseRewrite } from "@/lib/cv-studio/rewrite.mjs";
+import { bulletShown } from "@/lib/cv-studio/studio.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +17,7 @@ const MESSAGES = {
   refused: "The AI CLI could not be started with read-only access, so nothing ran.",
   failed: "The AI CLI did not finish. Check that it is signed in, then try again.",
   "no-answer": "The AI CLI replied without a usable bullet. Try a different instruction.",
-  unsupported: "The rewrite was discarded because it adds wording this bullet does not support:",
+  unsupported: "The rewrite changed wording that the source could not verify. Try keeping the original actions and moving the result to the start.",
 } as const;
 
 export async function POST(req: Request, { params }: RouteContext) {
@@ -32,18 +33,21 @@ export async function POST(req: Request, { params }: RouteContext) {
 
   const load = await loadStudio(n);
   if (!load.ok) return NextResponse.json({ error: load.reason }, { status: 404 });
-  const bullet = load.doc.sections.flatMap((s) => s.items.flatMap((i) => i.bullets)).find((b) => b.id === body.bulletId);
+  const section = load.doc.sections.find((s) => s.items.some((i) => i.bullets.some((b) => b.id === body.bulletId)));
+  const bullet = section?.items.flatMap((i) => i.bullets).find((b) => b.id === body.bulletId);
   if (!bullet) return NextResponse.json({ error: "unknown bullet" }, { status: 404 });
+  const summary = section?.kind === "summary";
+  const current = bulletShown(bullet, load.edits).text;
 
-  const run = await runRewrite(body.cliId, buildRewritePrompt({ instruction, base: bullet.base, tailored: bullet.tailored, keywords: load.doc.keywords }));
+  const run = await runRewrite(body.cliId, buildRewritePrompt({ instruction, base: bullet.base, tailored: current, keywords: load.doc.keywords, summary }));
   if (!run.ok) {
     if (run.detail) console.error(`cv-studio rewrite ${run.reason}: ${run.detail}`);
     return NextResponse.json({ error: MESSAGES[run.reason] }, { status: 502 });
   }
   const text = parseRewrite(run.reply);
   if (!text) return NextResponse.json({ error: MESSAGES["no-answer"] }, { status: 422 });
-  const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored].filter((t) => t !== null).join("\n"));
-  if (check.claims.length) return NextResponse.json({ error: `${MESSAGES.unsupported} ${check.claims.join(", ")}.`, claims: check.claims }, { status: 422 });
+  const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored, current].filter((t) => t !== null).join("\n"), summary);
+  if (check.claims.length) return NextResponse.json({ error: MESSAGES.unsupported, claims: check.claims }, { status: 422 });
   const warning = [run.warning, check.warning].filter((item) => item).join(" ") || null;
   return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning });
 }

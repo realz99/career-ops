@@ -7,37 +7,37 @@
 import { pass, fail } from './helpers.mjs';
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   isCsjUrl, decodeCsjSid, csjVacancyId, canonicalCsjUrl, parseCsjClosing,
   looksLikeCsjAdvert, parseCsjAdvert, structureCsjAdvert, CSJ_HEADER,
 } from '../lib/civil-service-jobs.mjs';
 import { normalizeUrl, canonicalJobKey } from '../url-key.mjs';
+import { normalizeUrl as webNormalizeUrl } from '../web/src/lib/core/url-key.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
 
 const sidFor = (query) => Buffer.from(query).toString('base64');
 const SEARCH_LINK = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${sidFor(
-  'pageclass=Jobs&ownertype=fair&usersearchcontext=111222333&searchsort=opening&searchpage=1&owner=4000000&pageaction=viewvacbyjoblist&joblist_view_vac=1234567&reqsig=1700000000-00')}#section_link_about`;
+  'pageclass=Jobs&ownertype=fair&usersearchcontext=223156820&searchsort=opening&searchpage=1&owner=5070000&pageaction=viewvacbyjoblist&joblist_view_vac=2023116&reqsig=1795967344-a5bc054ad9fbfe9d9451284793a25542fd865be3')}#section_link_about`;
 const OTHER_SEARCH_LINK = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${sidFor(
-  'pageclass=Jobs&usersearchcontext=999&searchpage=3&pageaction=viewvacbyjoblist&joblist_view_vac=1234567&reqsig=1700000001-00')}`;
-const STABLE = 'https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=1234567';
+  'pageclass=Jobs&usersearchcontext=999&searchpage=3&pageaction=viewvacbyjoblist&joblist_view_vac=2023116&reqsig=1799999999-00')}`;
+const STABLE = 'https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=2023116';
 
 const ADVERT = [
   'Skip to main content', '', 'Civil Service Jobs', '', 'Return to search results', '',
-  'Example Policy Analyst', '', 'Department of Examples & Samples', '',
-  'Apply before 11:55 pm on Tuesday 10th December 2030', '', 'Details', '',
-  'Reference number', '', '123456', '', 'Salary', '', '£30,000 - £40,000', '',
-  'National: £30,000 - £35,000 Capital: £36,000 - £40,000', '',
-  'Job grade', '', 'Example Grade', '', 'Contract type', '', 'Permanent', '',
-  'Type of role', '', 'Type OneType TwoType Three', '',
+  'Digital Inclusion and Skills Analyst', '', 'Department for Science, Innovation & Technology', '',
+  'Apply before 11:55 pm on Thursday 10th December 2026', '', 'Details', '',
+  'Reference number', '', '490695', '', 'Salary', '', '£37,655 - £44,595', '',
+  'National: £37,655 - £41,120 London: £40,850 - £44,595', '',
+  'Job grade', '', 'Higher Executive Officer', '', 'Contract type', '', 'Permanent', '',
+  'Type of role', '', 'Analytical EconomistSocial ResearchStatistics', '',
   'Working pattern', '', 'Flexible working, Full-time', '', 'Number of jobs available', '', '2', '',
   'Contents', '', 'Location', '', 'About the job', '', 'Benefits', '', 'Things you need to know', '',
-  'Apply and further information', '', 'Location', '', 'Anytown, Otherville', '',
-  'About the job', '', 'Job summary', '', 'We run examples.', '',
-  'Job description', '', 'Lead monitoring and evaluation of Example Programme.', '',
-  'Person specification', '', 'Essential Criteria', '', 'Experience of examples.',
+  'Apply and further information', '', 'Location', '', 'Bristol, London, Manchester', '',
+  'About the job', '', 'Job summary', '', 'We use technology for good.', '',
+  'Job description', '', 'Lead monitoring and evaluation of TechFirst.', '',
+  'Person specification', '', 'Essential Criteria', '', 'Experience of survey design.',
 ].join('\n');
 
 console.log('civil-service-jobs links');
@@ -53,7 +53,7 @@ ok('decodes the SID query, padded or not, URL-safe or not', () => {
   assert.equal(decodeCsjSid('!!!'), null);
 });
 ok('a search-result link and a jcode link name the same vacancy', () => {
-  assert.equal(csjVacancyId(SEARCH_LINK), '1234567');
+  assert.equal(csjVacancyId(SEARCH_LINK), '2023116');
   assert.equal(canonicalCsjUrl(SEARCH_LINK), STABLE);
   assert.equal(canonicalCsjUrl(STABLE), STABLE);
 });
@@ -66,21 +66,16 @@ ok('dedup key: two searches for one advert are one posting, two adverts are two'
   assert.equal(normalizeUrl(SEARCH_LINK), STABLE);
   assert.equal(normalizeUrl(SEARCH_LINK), normalizeUrl(OTHER_SEARCH_LINK));
   assert.equal(canonicalJobKey(SEARCH_LINK), canonicalJobKey(STABLE));
-  assert.notEqual(normalizeUrl(STABLE), normalizeUrl(STABLE.replace('1234567', '1234568')));
+  assert.notEqual(normalizeUrl(STABLE), normalizeUrl(STABLE.replace('2023116', '2023117')));
 });
-// web/ is not part of every install of the core.
-const webUrlKey = new URL('../web/src/lib/core/url-key.mjs', import.meta.url);
-if (existsSync(webUrlKey)) {
-  const { normalizeUrl: webNormalizeUrl } = await import('../web/src/lib/core/url-key.mjs');
-  ok('web url-key mirror keys CSJ links the same as the core', () => {
-    for (const u of [SEARCH_LINK, OTHER_SEARCH_LINK, STABLE]) assert.equal(webNormalizeUrl(u), normalizeUrl(u));
-  });
-}
+ok('web url-key mirror keys CSJ links the same as the core', () => {
+  for (const u of [SEARCH_LINK, OTHER_SEARCH_LINK, STABLE]) assert.equal(webNormalizeUrl(u), normalizeUrl(u));
+});
 
 console.log('civil-service-jobs adverts');
 ok('reads the "Apply before" line into a date and 24h time', () => {
-  assert.deepEqual(parseCsjClosing('Apply before 11:55 pm on Tuesday 10th December 2030'),
-    { date: '2030-12-10', time: '23:55', raw: 'Apply before 11:55 pm on Tuesday 10th December 2030' });
+  assert.deepEqual(parseCsjClosing('Apply before 11:55 pm on Thursday 10th December 2026'),
+    { date: '2026-12-10', time: '23:55', raw: 'Apply before 11:55 pm on Thursday 10th December 2026' });
   assert.equal(parseCsjClosing('Apply before 12:00 am on Monday 1st June 2026').time, '00:00');
   assert.equal(parseCsjClosing('Apply soon'), null);
 });
@@ -90,23 +85,23 @@ ok('detects a copied advert, not an ordinary JD that mentions a salary', () => {
 });
 ok('lifts title, department and Details fields', () => {
   const p = parseCsjAdvert(ADVERT);
-  assert.equal(p.title, 'Example Policy Analyst');
-  assert.equal(p.department, 'Department of Examples & Samples');
-  assert.equal(p.fields['Reference number'], '123456');
-  assert.equal(p.fields.Salary, '£30,000 - £40,000');
-  assert.equal(p.fields['Job grade'], 'Example Grade');
-  assert.equal(p.fields['Type of role'], 'Type One, Type Two, Type Three');
+  assert.equal(p.title, 'Digital Inclusion and Skills Analyst');
+  assert.equal(p.department, 'Department for Science, Innovation & Technology');
+  assert.equal(p.fields['Reference number'], '490695');
+  assert.equal(p.fields.Salary, '£37,655 - £44,595');
+  assert.equal(p.fields['Job grade'], 'Higher Executive Officer');
+  assert.equal(p.fields['Type of role'], 'Analytical Economist, Social Research, Statistics');
   assert.equal(p.fields['Number of jobs available'], '2');
-  assert.equal(p.location, 'Anytown, Otherville');
+  assert.equal(p.location, 'Bristol, London, Manchester');
   assert.ok(p.sections.includes('Person specification'));
 });
 ok('structured text: ISO closing date header, chrome dropped, advert kept', () => {
   const { url, text } = structureCsjAdvert(ADVERT, SEARCH_LINK);
   assert.equal(url, STABLE);
-  assert.match(text, /^Closing date: 2030-12-10 23:55 UK time/m);
+  assert.match(text, /^Closing date: 2026-12-10 23:55 UK time/m);
   assert.doesNotMatch(text, /Skip to main content|Return to search results|^Contents$/m);
-  assert.match(text, /Lead monitoring and evaluation of Example Programme\./);
-  assert.match(text, /National: £30,000 - £35,000/);
+  assert.match(text, /Lead monitoring and evaluation of TechFirst\./);
+  assert.match(text, /National: £37,655 - £41,120/);
 });
 ok('keeps the pasted link next to the stable one, and only when they differ', () => {
   const { text } = structureCsjAdvert(ADVERT, SEARCH_LINK);
@@ -133,6 +128,6 @@ ok('--json structures a pasted CSJ advert', () => {
   const out = JSON.parse(execFileSync(process.execPath, [script, '--url', SEARCH_LINK, '--text-file', '-', '--json'], { input: ADVERT, encoding: 'utf8' }));
   assert.equal(out.csj, true);
   assert.equal(out.url, STABLE);
-  assert.match(out.text, /^Reference number: 123456$/m);
+  assert.match(out.text, /^Reference number: 490695$/m);
   assert.ok(out.text.includes(`Original link: ${SEARCH_LINK}`));
 });

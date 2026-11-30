@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
-import { PageFormatSettings } from "@/components/page-format-settings";
 import { ModelPicker } from "@/components/model-picker";
 import { TemplatesSection } from "@/components/templates/templates-section";
 import { persistCliId, readSavedCliId } from "@/lib/saved-cli";
@@ -302,8 +301,6 @@ export function ConfigForm() {
       </button>
 
       <CadenceSettings />
-
-      <PageFormatSettings />
 
       <TemplatesSection kind="cv" />
 

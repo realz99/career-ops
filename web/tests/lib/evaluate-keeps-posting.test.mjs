@@ -31,9 +31,9 @@ const { POST } = await import("../../src/app/api/run/route.ts");
 
 const URL_A = "https://jobs.example.invalid/posting/123";
 const JD = "Design surveys and analyse the responses.";
-const CSJ = "https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=1234567";
-const CSJ_SEARCH = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${Buffer.from("joblist_view_vac=1234567&x=1").toString("base64")}`;
-const ADVERT = "Analyst\n\nSome Department\n\nApply before 11:55 pm on Tuesday 10th December 2030\n\nReference number\n\n1\n\nSalary\n\n2\n\nJob grade\n\nHEO\n\nJob summary\n\nWork.";
+const CSJ = "https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=2023116";
+const CSJ_SEARCH = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${Buffer.from("joblist_view_vac=2023116&x=1").toString("base64")}`;
+const ADVERT = "Analyst\n\nSome Department\n\nApply before 11:55 pm on Thursday 10th December 2026\n\nReference number\n\n1\n\nSalary\n\n2\n\nJob grade\n\nHEO\n\nJob summary\n\nWork.";
 
 function setup(t, { cv = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "co-keep-"));

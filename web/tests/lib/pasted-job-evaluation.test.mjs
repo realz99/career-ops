@@ -16,7 +16,7 @@ const stubs = {
   "@/lib/spawn-cli.mjs": `import { spawn } from "node:child_process";
   export function spawnHeadlessCli(_bin, args, options) {
     globalThis.pastedJobPrompt = args[args.indexOf("-p") + 1];
-    return spawn(process.execPath, ["-e", "process.stdout.write(process.env.FIXTURE_OUTPUT)"], { ...options, env: { ...options.env, FIXTURE_OUTPUT: globalThis.pastedJobOutput } });
+    return spawn(process.execPath, ["-e", "process.stdout.write(process.argv[1])", globalThis.pastedJobOutput], options);
   }`,
 };
 register(`data:text/javascript,${encodeURIComponent(`

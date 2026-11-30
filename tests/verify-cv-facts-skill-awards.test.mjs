@@ -42,6 +42,16 @@ test('a tool-shaped skill the source never names blocks', () => {
   assert.deepEqual(result.unsupportedFacts.map((fact) => `${fact.kind}=${fact.value}`), ['tool=kubernetes']);
 });
 
+test('ordinary words in competencies leave neighbouring named tools subject to the fact check', () => {
+  for (const activity of ['Monitoring and evaluation', 'Contract and regulatory review']) {
+    const competency = `<span class="competency-tag">${activity}</span>`;
+    assert.equal(verifyFacts(competency, options).verdict, 'pass');
+    const result = verifyFacts(skillLine(`${activity}, Datadog`), options);
+    assert.equal(result.verdict, 'block');
+    assert.deepEqual(result.unsupportedFacts.map(({ kind, value }) => `${kind}=${value}`), ['tool=datadog']);
+  }
+});
+
 test('a sourced tool on the skills line passes', () => {
   const backed = join(tmp, 'cv-backed.md');
   writeFileSync(backed, `${readSource()}\nKubernetes\n`);

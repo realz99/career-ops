@@ -1,7 +1,8 @@
 import { cn } from "@/lib/cn";
 import { coverageBand } from "@/lib/keyword-coverage.mjs";
+import { Sparkles } from "lucide-react";
 
-export function CoverageMeter({ coverage, dropped }: { coverage: { present: string[]; missing: string[]; pct: number | null }; dropped: string[] }) {
+export function CoverageMeter({ coverage, dropped, onImprove, improving, saving }: { coverage: { present: string[]; missing: string[]; pct: number | null }; dropped: string[]; onImprove: () => void; improving: boolean; saving: boolean }) {
   const total = coverage.present.length + coverage.missing.length;
   if (!total) {
     return <p className="rounded-2xl border border-border bg-surface/40 px-5 py-3 text-sm text-muted">This report has no extracted keywords, so coverage is not measured.</p>;
@@ -25,9 +26,19 @@ export function CoverageMeter({ coverage, dropped }: { coverage: { present: stri
         </p>
       )}
       {coverage.missing.length > 0 && (
-        <p className="mt-2 text-xs text-muted">
-          Missing: {coverage.missing.join(", ")}. Add one only if it is true for you.
-        </p>
+        <div className="mt-3 space-y-3 text-xs text-muted">
+          <p>Missing: {coverage.missing.join(", ")}.</p>
+          <button
+            type="button"
+            onClick={onImprove}
+            disabled={improving || saving}
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-brand-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto"
+          >
+            <Sparkles className={cn("size-4", improving && "animate-pulse")} />
+            {improving ? "Maximising ATS score…" : "Maximise ATS score"}
+          </button>
+          <p>One click adds logically relevant JD tasks to your most recent roles, validates them, saves the PDF and refreshes the verdict.</p>
+        </div>
       )}
     </section>
   );

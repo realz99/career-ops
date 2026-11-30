@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CACHE_MS, CLAUDE_MODELS, createModelLister, parseAnthropicPage, parseOpenAiModels } from "../../src/lib/model-lists.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CACHE_MS, CLAUDE_MODELS, CODEX_FALLBACK, createModelLister, parseAnthropicPage, parseCodexCache, parseOpenAiModels } from "../../src/lib/model-lists.mjs";
 
 const answer = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 const SECRET = "sk-secret-value";
@@ -18,11 +21,11 @@ test("parseOpenAiModels keeps chat and codex families only, sorted", () => {
   assert.throws(() => parseOpenAiModels({}), /Models API/);
 });
 
-test("without a key nothing is fetched: built-in for claude, none for codex", async () => {
-  const list = createModelLister({ fetchImpl: () => assert.fail("must not fetch") });
+test("without a key nothing is fetched: built-in lists for claude and codex", async () => {
+  const list = createModelLister({ home: "/nonexistent", fetchImpl: () => assert.fail("must not fetch") });
   for (const env of [{}, { ANTHROPIC_API_KEY: "  ", OPENAI_API_KEY: "" }]) {
     assert.deepEqual(await list("claude", { env }), { source: "built-in", models: CLAUDE_MODELS });
-    assert.deepEqual(await list("codex", { env }), { source: "none", models: [] });
+    assert.deepEqual(await list("codex", { env }), { source: "built-in", models: CODEX_FALLBACK });
   }
 });
 
@@ -92,4 +95,45 @@ test("a failed poll says so, never echoes the key, and is not cached", async () 
     assert.ok(!JSON.stringify(out).includes(SECRET));
   }
   assert.equal(n, failures.length);
+});
+
+const CATALOG = { models: [
+  { slug: "gpt-b", display_name: "B", visibility: "list", priority: 2 },
+  { slug: "gpt-hidden", visibility: "hide", priority: 0 },
+  { slug: "--flag", visibility: "list", priority: 0 },
+  { slug: "gpt-a", visibility: "list", priority: 1 },
+  null,
+] };
+const CODEX = [{ id: "gpt-a", name: "gpt-a" }, { id: "gpt-b", name: "B" }];
+
+test("parseCodexCache keeps listed models in Codex's order", () => {
+  assert.deepEqual(parseCodexCache(CATALOG), CODEX);
+  for (const bad of [null, {}, { models: "x" }]) assert.deepEqual(parseCodexCache(bad), []);
+});
+
+test("codex falls back to its own cache, from CODEX_HOME or the home folder", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-models-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".codex");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "models_cache.json"), JSON.stringify(CATALOG));
+  const list = createModelLister({ home, fetchImpl: async () => answer({}, 401) });
+  assert.deepEqual(await list("codex", { env: {} }), { source: "codex-cache", models: CODEX });
+  const failed = await list("codex", { env: { OPENAI_API_KEY: SECRET } });
+  assert.equal(failed.source, "codex-cache");
+  assert.ok(failed.liveError);
+  const elsewhere = createModelLister({ home: "/nonexistent" });
+  assert.equal((await elsewhere("codex", { env: { CODEX_HOME: dir } })).source, "codex-cache");
+  fs.writeFileSync(path.join(dir, "models_cache.json"), "{");
+  assert.deepEqual(await list("codex", { env: {} }), { source: "built-in", models: CODEX_FALLBACK });
+});
+
+test("codex with no cache and no working key gives the snapshot, never an empty list", async () => {
+  assert.equal(CODEX_FALLBACK.length, 10);
+  const list = createModelLister({ home: "/nonexistent", fetchImpl: async () => answer({}, 401) });
+  assert.deepEqual(await list("codex", { env: {} }), { source: "built-in", models: CODEX_FALLBACK });
+  const failed = await list("codex", { env: { OPENAI_API_KEY: SECRET } });
+  assert.equal(failed.source, "built-in");
+  assert.deepEqual(failed.models, CODEX_FALLBACK);
+  assert.ok(failed.liveError);
 });
