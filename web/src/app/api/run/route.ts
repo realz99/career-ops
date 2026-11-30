@@ -42,6 +42,7 @@ import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
 import { readRoleContext, savedPosting } from "@/lib/role-context";
 import { createPostingKeeper } from "@/lib/posting-keeper.mjs";
 import { alreadyEvaluatingMessage, claimEvaluation, isEvaluationActive } from "@/lib/active-evaluations.mjs";
+import { activeRunStatus, beginActiveRun } from "@/lib/active-runs.mjs";
 import { safeRunId, verdictOf, writeRunLog } from "@/lib/run-log.mjs";
 
 export const runtime = "nodejs";
@@ -59,7 +60,10 @@ function withKeptNote(obj: unknown, note: string): unknown {
 // Is this run still going? A page whose stream dropped asks before it says so.
 export async function GET(req: Request) {
   const runId = safeRunId(new URL(req.url).searchParams.get("runId"));
-  return Response.json({ active: isEvaluationActive(careerOpsRoot(), runId) });
+  const root = careerOpsRoot();
+  const status = activeRunStatus(root, runId);
+  if (status.active) return Response.json(status);
+  return Response.json({ active: isEvaluationActive(root, runId) });
 }
 
 export async function POST(req: Request) {
@@ -102,6 +106,7 @@ export async function POST(req: Request) {
   let userRootOk = false;
   // Held until the worker and its report save finish, page or no page.
   let claim: { release: () => void } | null = null;
+  let runActivity: ReturnType<typeof beginActiveRun> | null = null;
   let workerStarted = false;
   const respond = async (run: () => Promise<Response>): Promise<Response> => {
     let res: Response;
@@ -411,6 +416,7 @@ export async function POST(req: Request) {
       { cwd: careerOpsRoot(), env: process.env },
       { cliId, capabilities },
     );
+    runActivity = beginActiveRun({ root: careerOpsRoot(), runId, kind });
     workerStarted = true;
     if (instructionFile) child.once("close", instructionFile.cleanup);
     if (spill.cleanup) child.once("close", spill.cleanup);
@@ -454,6 +460,7 @@ export async function POST(req: Request) {
   const finishRun = createRunFinalizer(child, () => {
     if (writeToken !== null) releaseTrackerWrite(writeToken);
     claim?.release();
+    runActivity?.end();
   });
   // An evaluation outlives its page: disconnecting stops the stream, not the
   // worker. The log the page would have saved is kept here and written at the end.
@@ -602,7 +609,10 @@ export async function POST(req: Request) {
       // It must be a timer, not a hook on incoming text: piggy-backing on agent
       // output cannot fire during exactly the silences it needs to cover.
       // Unknown event types are ignored by the client's switch, so old tabs are safe.
-      heartbeat = setInterval(() => send({ type: "keepalive" }), 10_000);
+      heartbeat = setInterval(() => {
+        runActivity?.touch();
+        send({ type: "keepalive" });
+      }, 10_000);
       const close = () => {
         // Before finishRun: once the claim is gone the log must already be there.
         if (!closed && disconnectedAt) saveDetachedLog();

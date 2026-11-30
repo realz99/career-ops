@@ -1,12 +1,12 @@
 "use client";
 
-import { use } from "react";
+import { use, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { noMarkdownImages } from "@/lib/markdown-options.mjs";
-import { ArrowLeft, Loader2, Wrench, CircleDot, Check, X, CirclePause } from "lucide-react";
+import { ArrowLeft, Loader2, Wrench, CircleDot, Check, X, CirclePause, RefreshCw, Radio } from "lucide-react";
 import { evaluationGateForJob, isLegacyMissingReportMessage, jobOutputForDisplay } from "@/lib/job-gate.mjs";
-import { notFound, useSearchParams } from "next/navigation";
+import { notFound, useRouter, useSearchParams } from "next/navigation";
 import { useJobs } from "@/components/jobs/job-store";
 import { missingWorker } from "@/lib/job-route.mjs";
 import JobLoading from "./loading";
@@ -17,11 +17,21 @@ import { Badge } from "@/components/ui/badge";
 import { CoverAnswers } from "@/components/jobs/cover-answers";
 import { displayJobSteps } from "@/lib/job-step-display.mjs";
 import { JobProgress } from "@/components/jobs/job-progress";
+import { jobIsStalled } from "@/lib/job-heartbeat.mjs";
 
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { jobs, ready } = useJobs();
+  const { jobs, ready, checkJob, retryJob, canRetryJob } = useJobs();
   const job = jobs.find((j) => j.id === id);
+  const router = useRouter();
+  const [now, setNow] = useState(Date.now());
+  const [checking, setChecking] = useState(false);
+  const [checkResult, setCheckResult] = useState<"active" | "starting" | "stopped" | "unknown" | null>(null);
+  useEffect(() => {
+    if (job?.status !== "running") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, [job?.status]);
   const query = pipelineQuery(useSearchParams().toString());
   const pipelineHref = `/pipeline${query ? `?${query}` : ""}`;
 
@@ -30,6 +40,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
   if (!job) notFound();
 
   const gate = evaluationGateForJob(job);
+  const stalled = jobIsStalled(job, now);
   const displayOutput = jobOutputForDisplay(job);
   const displaySteps = displayJobSteps(job.steps, job.kind);
   return (
@@ -42,7 +53,9 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
         {job.status === "running" && <HeroGlow />}
         <div className="relative z-10">
           <p className="flex items-center gap-2 font-mono text-xs uppercase tracking-[0.18em] text-faint">
-            {job.status === "running" ? (
+            {stalled ? (
+              <><Radio className="size-3 text-amber-500" /> needs attention</>
+            ) : job.status === "running" ? (
               <><Loader2 className="size-3 animate-spin text-brand-text" /> working</>
             ) : gate || job.status === "gated" ? (
               <><CirclePause className="size-3 text-amber-500" /> needs review</>
@@ -64,9 +77,61 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
       </section>
 
       {job.status === "running" && (
-        <section className="mt-5 rounded-2xl border border-border bg-surface/40 p-5" aria-label="Run progress">
+        <section className={`mt-5 rounded-2xl border p-5 ${stalled ? "border-amber-500/40 bg-amber-500/5" : "border-border bg-surface/40"}`} aria-label="Run progress">
           <JobProgress job={job} />
           <p className="mt-2 text-sm text-muted">{job.steps.at(-1)?.label || "Starting…"}</p>
+          {stalled && (
+            <p className="mt-2 text-sm text-amber-800 dark:text-amber-300">
+              The live heartbeat has paused. Check the server before restarting this worker.
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checking}
+              onClick={async () => {
+                setChecking(true);
+                setCheckResult(await checkJob(job.id));
+                setChecking(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover disabled:cursor-wait disabled:opacity-60"
+            >
+              {checking ? <Loader2 className="size-3.5 animate-spin" /> : <Radio className="size-3.5" />}
+              {checking ? "Checking worker…" : "Check worker"}
+            </button>
+            {checkResult === "active" && <span className="text-sm text-emerald-700 dark:text-emerald-400">The server confirms it is running.</span>}
+            {checkResult === "starting" && <span className="text-sm text-amber-800 dark:text-amber-300">The request is still starting or waiting for a worker slot.</span>}
+            {checkResult === "unknown" && <span className="text-sm text-amber-800 dark:text-amber-300">The server status could not be read. Try the check again.</span>}
+            {stalled && canRetryJob(job.id) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = retryJob(job.id);
+                  if (next) router.push(`/jobs/${next}`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+              >
+                <RefreshCw className="size-3.5" /> Restart worker
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {job.status === "error" && canRetryJob(job.id) && (
+        <section className="mt-5 rounded-2xl border border-red-500/25 bg-red-500/5 p-5" aria-label="Worker recovery">
+          <h2 className="font-medium text-foreground">Restart this worker</h2>
+          <p className="mt-1 text-sm text-muted">The same link, pasted job description and options are ready to run again.</p>
+          <button
+            type="button"
+            onClick={() => {
+              const next = retryJob(job.id);
+              if (next) router.push(`/jobs/${next}`);
+            }}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            <RefreshCw className="size-3.5" /> Retry worker
+          </button>
         </section>
       )}
 

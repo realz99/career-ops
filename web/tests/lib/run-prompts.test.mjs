@@ -10,7 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { buildPrompt, cvTemplateAbsolute, isShellSafeCompanyName } from "../../src/lib/run-prompts.mjs";
+import { buildPrompt, cvTemplateAbsolute, HUMANIZER_OUTPUT_DIRECTIVE, isShellSafeCompanyName } from "../../src/lib/run-prompts.mjs";
 import { JSON_OPEN_MARK, JSON_CLOSE_MARK } from "../../src/lib/cv-envelope.mjs";
 import { OPEN_MARK as REPORT_OPEN, CLOSE_MARK as REPORT_CLOSE } from "../../src/lib/report-envelope.mjs";
 import { grantsWriteCapability, toolScopeFor } from "../../src/lib/claude-invocation.mjs";
@@ -25,6 +25,20 @@ const COVER_ARGS = {
     tone: "mirror",
   },
 };
+
+test("every authored worker output uses the shared Humanizer directive", () => {
+  const prompts = [
+    buildPrompt({ kind: "research", ...ARGS }),
+    buildPrompt({ kind: "pdf", ...ARGS }),
+    buildPrompt({ kind: "cover", ...ARGS, ...COVER_ARGS }),
+    buildPrompt({ kind: "evaluate", input: "https://acme.test/jobs/1", memory: "", today: "2026-08-04" }),
+    buildPrompt({ kind: "fix-portal", input: "Acme", memory: "", today: "2026-08-04" }),
+  ];
+  for (const prompt of prompts) {
+    assert.ok(prompt.includes(HUMANIZER_OUTPUT_DIRECTIVE));
+    assert.match(prompt, /British English throughout/);
+  }
+});
 
 test("buildPrompt: the pdf prompt asks for the envelope and forbids saving", () => {
   // Given a pdf run

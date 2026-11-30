@@ -9,6 +9,7 @@ import { jobErrorHint } from "@/lib/job-error-hint.mjs";
 import { cn } from "@/lib/cn";
 import { isFencingNotice } from "@/lib/cli-fencing.mjs";
 import { JobProgress } from "@/components/jobs/job-progress";
+import { jobIsStalled, jobLastActivity, stalledForLabel } from "@/lib/job-heartbeat.mjs";
 
 // Humanize raw agent tool names into what the user actually cares about, so a
 // multi-minute evaluation reads as progress instead of a cryptic tool dump (#8).
@@ -48,7 +49,7 @@ const fmtTokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k
 
 // Tick once a second WHILE running so a long evaluation visibly counts up (never
 // looks frozen). Stops re-rendering as soon as the job settles.
-function useElapsed(running: boolean, startedAt: number): number {
+function useElapsed(running: boolean, startedAt: number): { now: number; elapsed: number } {
   const [now, setNow] = useState(startedAt);
   useEffect(() => {
     if (!running) return;
@@ -56,7 +57,7 @@ function useElapsed(running: boolean, startedAt: number): number {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [running, startedAt]);
-  return Math.max(0, now - startedAt);
+  return { now, elapsed: Math.max(0, now - startedAt) };
 }
 
 // The ONE worker card — a pure function of a Job. Rendered in three surfaces:
@@ -73,6 +74,7 @@ export const TONE = {
 } as const;
 
 export function pillTone(j: Job): keyof typeof TONE {
+  if (jobIsStalled(j)) return "warn";
   if (j.status === "gated" || evaluationGateForJob(j)) return "warn";
   if (j.status === "error") return "bad";
   if (j.status === "done") return j.result?.tone ?? "muted";
@@ -89,22 +91,25 @@ export function WorkerCard({
   trailing?: React.ReactNode;
 }) {
   const gate = evaluationGateForJob(job);
-  const tone = TONE[pillTone(job)];
   const running = job.status === "running";
-  const elapsed = useElapsed(running, job.startedAt);
+  const { now, elapsed } = useElapsed(running, job.startedAt);
+  const stalled = jobIsStalled(job, now);
+  const tone = TONE[stalled ? "warn" : pillTone(job)];
   const rawLast = job.steps[job.steps.length - 1]?.label;
   const last = rawLast ? humanizeStep(rawLast) : undefined;
   const bottom = gate?.message || (job.status === "done" && job.result?.summary ? job.result.summary : last);
   const inline = variant === "inline";
   const hasScore = job.status === "done" && job.result?.score != null;
   const errorHint = jobErrorHint(job);
-  const fencing = fencingNotice(job);
+  const fencing = running ? fencingNotice(job) : undefined;
   const tokens = job.status === "done" || job.status === "gated" ? job.cost?.tokens ?? 0 : 0;
 
   return (
     <div role="group" aria-label={workerIdentity(job)} className={cn(inline && "rounded-xl border border-border bg-surface/60 p-2.5")}>
       <div className="flex items-center gap-2">
-        {job.status === "running" ? (
+        {stalled ? (
+          <AlertTriangle className="size-3 shrink-0 text-amber-500" />
+        ) : job.status === "running" ? (
           <Loader2 className="size-3 shrink-0 animate-spin text-brand-text" />
         ) : gate || job.status === "gated" ? (
           <CirclePause className="size-3 shrink-0 text-amber-500" />
@@ -130,7 +135,7 @@ export function WorkerCard({
         )}
       </div>
       <div className={cn("mt-1 text-muted", inline ? "text-xs" : "text-[10px]")}>
-        {job.subtitle && <span>{job.subtitle} · </span>}{jobStateLabel(job)}
+        {job.subtitle && <span>{job.subtitle} · </span>}{stalled ? "Needs attention" : jobStateLabel(job)}
       </div>
       <div className="mt-1.5">
         {job.status === "running" ? (
@@ -143,7 +148,9 @@ export function WorkerCard({
       </div>
       {(bottom || running) && (
         <div className={cn("mt-1 truncate text-faint", inline ? "text-xs" : "text-[10px]")}>
-          {running ? `${last ?? "Working"} · ${fmtElapsed(elapsed)}` : bottom}
+          {stalled
+            ? `No worker update for ${stalledForLabel(jobLastActivity(job), now)} · open to check or retry`
+            : running ? `${last ?? "Working"} · ${fmtElapsed(elapsed)}` : bottom}
         </div>
       )}
       {errorHint && (

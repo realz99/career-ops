@@ -40,7 +40,7 @@ function humanizerInstructions() {
   ];
   for (const file of candidates) {
     try {
-      const instructions = fs.readFileSync(file, "utf8").trim();
+      const instructions = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8").trim();
       if (instructions) return instructions;
     } catch {
       // Try the next installed skill or the candidate's custom workflow.

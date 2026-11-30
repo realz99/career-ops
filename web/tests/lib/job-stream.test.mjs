@@ -41,10 +41,10 @@ test("an empty successful HTTP response does not mean the worker completed", asy
   assert.equal(result.status, "error");
 });
 
-test("keepalives and future events cannot confirm completion", async () => {
+test("keepalives update progress but cannot confirm completion", async () => {
   const { result, progress } = await read([record({ type: "keepalive" }), record({ type: "future-event" })]);
   assert.equal(result.status, "error");
-  assert.deepEqual(progress, []);
+  assert.deepEqual(progress, [{ type: "keepalive" }]);
 });
 
 test("confirmed completion forwards progress and preserves the reported usage", async () => {
