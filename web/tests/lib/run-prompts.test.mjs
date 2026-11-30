@@ -705,11 +705,22 @@ test("buildPrompt: cover stops at the Step 8 draft and renders no PDF", () => {
   assert.match(prompt, /Do not save or edit any file/i);
 });
 
+test("buildPrompt: cover reuses the completed evaluation instead of repeating research", () => {
+  const prompt = buildPrompt({ kind: "cover", ...ARGS, ...COVER_ARGS });
+
+  assert.match(prompt, /already contains the archived JD, role research, keyword analysis and gap analysis/i);
+  assert.match(prompt, /Do not run Steps 3 to 6 again/i);
+  assert.match(prompt, /Do not use WebSearch, WebFetch, a browser or external URLs/i);
+  assert.match(prompt, /no more than five local read or search tool calls/i);
+  assert.doesNotMatch(prompt, /Run Steps 3 and 4/);
+});
+
 test("buildPrompt: cover does not wait on questions nobody is present to answer", () => {
   const prompt = buildPrompt({ kind: "cover", ...ARGS, ...COVER_ARGS });
 
   assert.match(prompt, /unattended run/i);
-  assert.match(prompt, /option b/i, "an unanswered gap defaults to not mentioning it, the only option that claims nothing");
+  assert.match(prompt, /strongest related transferable evidence/i, "a recorded gap is handled with supported transferable evidence");
+  assert.match(prompt, /no appended gap list, caveat or refusal commentary/i);
 });
 
 // ── prefetched JD (script-rendered career boards) ───────────────────────────

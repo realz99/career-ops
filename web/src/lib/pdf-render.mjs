@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataFolderMissingMessage } from "./core/data-root.mjs";
+import { MAX_TRIM_ATTEMPTS } from "./cv-trim.mjs";
 
 /**
  * @typedef {Object} PdfRunSignals
@@ -370,10 +371,10 @@ export function failureReason(stderr) {
  * Call after writeCvHtml for the same pdfPaths — this reads the HTML that
  * function wrote. `format` is passed in rather than read back off disk, so the two
  * no longer share a file and the only coupling left is the HTML itself.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null, trim?: (attempt: number) => Promise<{removed: string[], warnings?: string[], ats?: {html: string, finalPdf: string}|null}|null>}} args
  * @returns {Promise<RenderResult>}
  */
-export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null }) {
+export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null, trim = undefined }) {
   const warnings = [];
 
   // A render over a warn-only page budget exits 0 but writes nothing to the
@@ -381,7 +382,25 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
   // ready, and "done" would point the user at a file that was never written,
   // so it is reported the way a strict overflow is. spawnGeneratePdf judges
   // delivery from the file itself.
-  const render = await spawnGeneratePdf({ spawnFn, execPath, coreRoot, html: pdfPaths.html, finalPdf: pdfPaths.finalPdf, format, reportNum, dataRoot });
+  const renderOnce = () => spawnGeneratePdf({ spawnFn, execPath, coreRoot, html: pdfPaths.html, finalPdf: pdfPaths.finalPdf, format, reportNum, dataRoot });
+  let render = await renderOnce();
+  // Over the page budget: trim and render again before reporting a failure. Only
+  // an overflow is retried; every other failure is reported as it is. A strict
+  // budget exits 1 on the same overflow.
+  for (let attempt = 1; trim && !render.delivered && attempt <= MAX_TRIM_ATTEMPTS; attempt++) {
+    const over = /CV is \d+ pages?; the allowed maximum is \d+ pages?\./.exec(render.stderr)?.[0];
+    if (!over) break;
+    const trimmed = await trim(attempt);
+    if (!trimmed) break;
+    // This run wrote that draft, and the render below replaces it.
+    const draft = OVERFLOW_DRAFT_RE.exec(render.stderr)?.[1];
+    if (draft && path.dirname(path.resolve(coreRoot, draft)) === path.dirname(pdfPaths.finalPdf)) fs.rmSync(path.resolve(coreRoot, draft), { force: true });
+    const next = await renderOnce();
+    warnings.push(`${over} Trimmed to fit (attempt ${attempt}): removed ${trimmed.removed.join(", ")}.`);
+    if (trimmed.warnings) warnings.push(...trimmed.warnings);
+    if (trimmed.ats !== undefined) ats = trimmed.ats;
+    render = next;
+  }
   if (render.delivered) keepTailoredHtml(pdfPaths, warnings);
   const atsTarget = ats?.html && ats.finalPdf && ats.finalPdf !== pdfPaths.finalPdf ? ats.finalPdf : null;
   if (render.delivered && atsTarget) {

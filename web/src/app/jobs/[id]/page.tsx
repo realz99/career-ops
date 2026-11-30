@@ -15,6 +15,8 @@ import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { HeroGlow } from "@/components/hero-glow";
 import { Badge } from "@/components/ui/badge";
 import { CoverAnswers } from "@/components/jobs/cover-answers";
+import { displayJobSteps } from "@/lib/job-step-display.mjs";
+import { JobProgress } from "@/components/jobs/job-progress";
 
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -29,6 +31,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
 
   const gate = evaluationGateForJob(job);
   const displayOutput = jobOutputForDisplay(job);
+  const displaySteps = displayJobSteps(job.steps, job.kind);
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">
       <BackLink href={pipelineHref} className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text">
@@ -60,6 +63,13 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
         </div>
       </section>
 
+      {job.status === "running" && (
+        <section className="mt-5 rounded-2xl border border-border bg-surface/40 p-5" aria-label="Run progress">
+          <JobProgress job={job} />
+          <p className="mt-2 text-sm text-muted">{job.steps.at(-1)?.label || "Starting…"}</p>
+        </section>
+      )}
+
       {gate && (
         <section aria-label="Evaluation needs review" className="mt-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">
           <h2 className="font-medium text-foreground">{gate.confirmationRequired ? "Review your conditions before continuing" : "Evaluation stopped by your conditions"}</h2>
@@ -80,7 +90,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
       )}
 
       <ol className="mt-6 space-y-2">
-        {job.steps.map((s, i) => (
+        {displaySteps.map((s, i) => (
           <li key={i} className="flex items-start gap-2.5 text-sm">
             {s.kind === "tool" ? (
               <Wrench className="mt-0.5 size-3.5 shrink-0 text-brand-text" />
@@ -90,7 +100,8 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
             <span className={s.kind === "tool" ? "font-medium" : "text-muted"}>
               {gate?.legacy && isLegacyMissingReportMessage(s.label)
                 ? "Earlier run returned no report. Review the recorded stop and technical details above."
-                : s.kind === "tool" ? `Using ${s.label}` : s.label}
+                : s.label}
+              {s.count > 1 && <span className="ml-1 text-xs font-normal text-faint">×{s.count}</span>}
             </span>
           </li>
         ))}

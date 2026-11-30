@@ -34,10 +34,12 @@ import { KeywordCoverage } from "@/components/keyword-coverage";
 import { CompanyEvidence } from "@/components/company-evidence";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
 import { cvDiskState } from "@/lib/cv-disk-state.mjs";
+import { RoleContext } from "@/components/role-context";
 import { reportSpendActions } from "@/lib/report-spend-actions.mjs";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { RoleChangeRadar } from "@/components/role-change-radar";
+import { MissingCredentials } from "@/components/missing-credentials";
 
 // Progressive disclosure of the report. Current oferta.md writes letter F as
 // Interview Plan (STAR+R), not a verdict — never promote by letter (#3416).
@@ -180,6 +182,9 @@ export function ReportView({
                   {decision && <Badge tone="info">{decision}</Badge>}
                   {meta?.legitimacy && <Badge tone={legitimacyTone(meta.legitimacy)}>{meta.legitimacy}</Badge>}
                 </div>
+                {line === "Below the apply line" && (
+                  <p className="mt-3 text-sm text-muted">Below your {APPLY_LINE.toFixed(1)} apply line: advisory only. Everything below is ready to prepare.</p>
+                )}
                 {reason && <p className="mt-4 text-[15px] font-medium leading-relaxed text-foreground">{reason}</p>}
               </div>
             );
@@ -201,9 +206,7 @@ export function ReportView({
                 )}
                 {prepLink}
                 <MarkPdfReadyButton reportNum={reportNum} ready={disk.exists} trackerMarked={trackerMarkedPdf} />
-                {app?.status !== "Applied" && (
-                  <ApplyButton n={id} url={applyUrl} company={companyName} pdfReady={applyPdfReady} quiet={quietApply}/>
-                )}
+                <ApplyButton n={id} url={applyUrl} company={companyName} pdfReady={applyPdfReady} quiet={quietApply} />
                 {coverReady && (
                   <a
                     href={`/api/cover-pdf?application=${encodeURIComponent(id)}`}
@@ -228,6 +231,7 @@ export function ReportView({
                     </div>
                   )}
                   <ScoreLevers report={report} />
+                  <MissingCredentials report={report} />
                   <article className="report-prose mt-6">
                     <ReportMarkdown>{meta?.body ?? report}</ReportMarkdown>
                   </article>
@@ -244,6 +248,7 @@ export function ReportView({
                   </div>
                 )}
                 <ScoreLevers report={report} />
+                <MissingCredentials report={report} />
 
                 {mainSections.map((s, i) => {
                   const expanded = isLeadSection(s);
@@ -296,6 +301,7 @@ export function ReportView({
           {/* After the report body: the reader has just decided whether the
               offer is worth applying to, and this answers the next question —
               whether the CV they would send reads as a match for it. */}
+          {app && <RoleContext n={id} company={app.company} role={app.role} />}
           <KeywordCoverage reportId={id} />
           {/* Then the company itself. Only with a tracker row: the card is keyed
               on a company name, and a report with no row has none to look up —
