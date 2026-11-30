@@ -56,7 +56,9 @@ const TOOL_PROSE_WORDS = new Set([
 // because a capital letter does not make the bare word a name.
 // The pronoun "I" is capitalised, so it is tool-shaped; in "using Java so I
 // could ship weekly" it is the one name-shaped word after Java.
-const PROSE_FRAGMENTS = new Set(['building', 'i']);
+// The bare words in "Monitoring and evaluation" and "Contract and regulatory
+// review" also describe work. Match the whole fragment to keep named tools.
+const PROSE_FRAGMENTS = new Set(['building', 'contract', 'i', 'monitoring']);
 // A leading determiner marks ordinary reference, not a product list: "using
 // that campaign", "using our playbook". The class is closed, so unlike
 // TOOL_PROSE_WORDS it cannot turn into a list that grows by one word per bug
@@ -1562,7 +1564,7 @@ function pushSkillTokens(claims, seen, text) {
   for (const trimmed of skillTokens(text)) {
     if (!looksToolShaped(trimmed)) continue;
     const value = normalizeFact(trimmed);
-    if (!value || seen.has(value)) continue;
+    if (!value || PROSE_FRAGMENTS.has(value) || seen.has(value)) continue;
     seen.add(value);
     // Classify the normalized claim. A trailing period is not part of the
     // name ("Distributed Systems."), and the raw token would block on it.

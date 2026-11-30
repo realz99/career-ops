@@ -6,7 +6,7 @@ import { hasModelSetting } from "@/lib/model-id.mjs";
 
 type ModelsAnswer = {
   supported: boolean;
-  source?: "live" | "built-in" | "none";
+  source?: "live" | "built-in" | "codex-cache";
   models?: { id: string; name: string }[];
   liveError?: string;
   saved?: string | null;
@@ -166,8 +166,10 @@ export function ModelPicker({ cliId, cliName }: { cliId: string; cliName: string
           )}
           {data.source === "live"
             ? `Model list: live from ${cliId === "claude" ? "Anthropic" : "OpenAI"}.`
-            : data.source === "none"
-              ? `Couldn't poll live${data.liveError ? ` (${data.liveError})` : ""}. Codex lists no models here, so use Custom… to name one. AI search skips your Codex config.`
+            : data.source === "codex-cache"
+              ? `Model list: from Codex's own list on this computer${data.liveError ? ` (couldn't poll live: ${data.liveError})` : ""}. AI search skips your Codex config.`
+            : cliId === "codex"
+              ? `Model list: built-in, from codex-cli 0.172.0 (29 Nov 2026), because Codex's own list wasn't found on this computer. Couldn't poll live${data.liveError ? ` (${data.liveError})` : ""}. Use Custom… for a model not shown. AI search skips your Codex config.`
             : `Model list: built-in. Couldn't poll live${data.liveError ? ` (${data.liveError})` : ""}, showing known models.`}
         </p>
       )}

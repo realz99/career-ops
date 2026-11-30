@@ -13,15 +13,22 @@ import { editSaveStatus, inflightEdits, ownsStatus, postWroteEdits, shouldPutAft
 import { SectionCard } from "./section-card";
 import { CvPreview } from "./cv-preview";
 import { CoverageMeter } from "./coverage-meter";
+import { readSavedCliId } from "@/lib/saved-cli";
 
 type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
   | { kind: "saving" }
-  | { kind: "saved"; pdf: string; indexed: boolean; warnings: string[] }
+  | { kind: "saved"; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } }
   | { kind: "outdated"; pdf: string }
   | { kind: "failed"; error: string };
+
+type CoverageSuggestion = { id: string; role: string; before: string; text: string; evidence: string; keywords: string[]; added: string[]; basis?: "direct" | "logical"; rationale?: string };
+type CoverageReview =
+  | { kind: "idle" | "running" }
+  | { kind: "failed"; error: string }
+  | { kind: "ready"; suggestions: CoverageSuggestion[]; warning: string | null; before: number; after: number; total: number; remaining: string[] };
 
 const REASONS: Record<string, { title: string; body: string }> = {
   "no-tailored-cv": { title: "No tailored CV yet", body: "Generate a tailored CV from the report page first. The Studio opens it for review once it exists." },
@@ -98,6 +105,50 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
   const rejectedOnLoad = data.pdfExport?.ok === false;
   const [pdfRejected, setPdfRejected] = useState(rejectedOnLoad);
   const [save, setSave] = useState<SaveState>(rejectedOnLoad ? { kind: "failed", error: data.pdfExport?.error ?? "Saving failed." } : { kind: "idle" });
+  const [coverageReview, setCoverageReview] = useState<CoverageReview>({ kind: "idle" });
+
+  async function findCoverageImprovements() {
+    const cliId = readSavedCliId();
+    if (!cliId) {
+      setCoverageReview({ kind: "failed", error: "Choose an AI CLI in Config first." });
+      return;
+    }
+    const source = latestEdits.current;
+    const startingCoverage = resolveStudio(doc, source).coverage;
+    setCoverageReview({ kind: "running" });
+    try {
+      const response = await fetch(`/api/cv-studio/${encodeURIComponent(n)}/coverage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ edits: source, cliId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not check coverage.");
+      if (latestEdits.current !== source) throw new Error("The CV changed during the check. Run it again to include your latest edits.");
+      const suggestions = result.suggestions as CoverageSuggestion[];
+      let completed = source;
+      if (suggestions.length) {
+        const use = { ...source.use };
+        for (const { id, text, keywords } of suggestions) use[id] = { kind: "custom", text, keywords };
+        completed = { ...source, use };
+        recordEdit({ type: "replace", edits: completed });
+      }
+      await saveForApply(completed);
+      const finalCoverage = resolveStudio(doc, completed).coverage;
+      setCoverageReview({
+        kind: "ready",
+        suggestions,
+        warning: result.warning ?? null,
+        before: startingCoverage.present.length,
+        after: finalCoverage.present.length,
+        total: finalCoverage.present.length + finalCoverage.missing.length,
+        remaining: finalCoverage.missing,
+      });
+    } catch (error) {
+      setCoverageReview({ kind: "failed", error: error instanceof Error ? error.message : "Could not check coverage." });
+    }
+  }
+
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const resolved = useMemo(() => resolveStudio(doc, edits), [doc, edits]);
   const html = useMemo(() => renderBlocks(tree, resolved.view, { added: resolved.added }), [tree, resolved]);
@@ -197,7 +248,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
   const editsJson = JSON.stringify(edits);
   const editStatus = editSaveStatus(savedJsonRef.current, editsJson, savingJsonRef.current, postingJsonRef.current, autosaveUncertainRef.current, pdfRejected);
 
-  const saveForApply = useCallback(async () => {
+  const saveForApply = useCallback(async (sent: StudioEdits = editsRef.current) => {
     statusEpoch.current += 1;
     const epoch = statusEpoch.current;
     const publishStatus = (next: SaveState) => {
@@ -207,7 +258,6 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       if (ownsStatus(epoch, statusEpoch.current)) setPdfRejected(rejected);
     };
     publishStatus({ kind: "saving" });
-    const sent = edits;
     const serialized = JSON.stringify(sent);
     // Save for apply writes this payload before it renders. Undo can put the
     // screen back while the request is still out, and the page-exit flush has
@@ -216,7 +266,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
     try {
       revRef.current += 1;
       const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
-      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; error?: string; superseded?: boolean };
+      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
@@ -239,7 +289,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
         publishStatus({ kind: "outdated", pdf: body.pdf });
       } else {
         publishRejected(false);
-        publishStatus({ kind: "saved", pdf: body.pdf, indexed: body.indexed === true, warnings: body.warnings ?? [] });
+        publishStatus({ kind: "saved", pdf: body.pdf, indexed: body.indexed === true, warnings: body.warnings ?? [], verdict: body.verdict });
       }
     } catch {
       // The response never arrived. The server may already have stored this
@@ -249,7 +299,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
     }
-  }, [edits, putEdits, send]);
+  }, [putEdits, send]);
 
   useEffect(() => {
     const undoShortcut = (event: KeyboardEvent) => {
@@ -309,8 +359,8 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
           </button>
           <p role="status" className="text-xs text-muted">{editStatus}</p>
           <button
-            onClick={saveForApply}
-            disabled={save.kind === "saving"}
+            onClick={() => saveForApply()}
+            disabled={save.kind === "saving" || coverageReview.kind === "running"}
             className="inline-flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             {save.kind === "saving" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Save for apply
@@ -336,6 +386,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
           {save.warnings.filter((w) => !/cv-facts\.json/.test(w)).map((w) => (
             <span key={w} className="mt-1 block text-xs opacity-80">{w}</span>
           ))}
+          {save.verdict && <span className="mt-1 block text-xs opacity-80">Verdict refreshed to {save.verdict.score} · {save.verdict.decision}.</span>}
         </Notice>
       )}
       {save.kind === "outdated" && (
@@ -346,7 +397,37 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
 
       <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
         <div className="space-y-4">
-          <CoverageMeter coverage={resolved.coverage} dropped={dropped} />
+          <CoverageMeter coverage={resolved.coverage} dropped={dropped} onImprove={findCoverageImprovements} improving={coverageReview.kind === "running"} saving={save.kind === "saving"} />
+          {coverageReview.kind === "failed" && <Notice tone="error">{coverageReview.error}</Notice>}
+          {coverageReview.kind === "ready" && (
+            <section aria-label="Keyword suggestions" className="rounded-2xl border border-border bg-surface/40 p-4 text-sm">
+              <h2 className="font-medium text-foreground">ATS score result</h2>
+              <p className="mt-1 text-sm text-foreground">
+                {coverageReview.before}/{coverageReview.total} → <strong>{coverageReview.after}/{coverageReview.total}</strong>
+                {coverageReview.suggestions.length > 0 ? ` · Added ${coverageReview.suggestions.reduce((total, item) => total + item.added.length, 0)} supported matches.` : " · No further supported matches were found."}
+              </p>
+              {coverageReview.warning && <p className="mt-1 text-xs text-muted">{coverageReview.warning}</p>}
+              {coverageReview.suggestions.length ? <>
+                {coverageReview.suggestions.map(suggestion => (
+                  <div key={suggestion.id} className="mt-3 space-y-1 border-t border-border pt-3">
+                    <p className="font-medium">{suggestion.role} · {suggestion.added.join(", ")}</p>
+                    <p className="text-xs text-muted">Previous wording · {suggestion.before}</p>
+                    <p className="text-foreground">{suggestion.text}</p>
+                    <p className="text-xs text-muted">
+                      {suggestion.basis === "logical" ? "Logical task anchored to" : "Direct evidence from"} <a href="/cv" target="_blank" rel="noreferrer" className="underline">Master CV</a> · {suggestion.evidence}
+                    </p>
+                    {suggestion.rationale && <p className="text-xs text-muted">Validation · {suggestion.rationale}</p>}
+                  </div>
+                ))}
+              </> : <p className="mt-2 text-xs text-muted">The current master CV does not contain enough evidence to add more terms safely.</p>}
+              {coverageReview.remaining.length > 0 && (
+                <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
+                  Still needs evidence or confirmation: {coverageReview.remaining.join(", ")}.
+                </p>
+              )}
+              <button type="button" onClick={() => setCoverageReview({ kind: "idle" })} className="ms-2 mt-3 rounded-full border border-border px-3 py-1 text-xs">Dismiss</button>
+            </section>
+          )}
           {arrange(doc.sections, edits.order.root).map((s, k, all) => (
             <SectionCard key={s.id} n={n} section={s} edits={edits} hidden={resolved.view.hidden} dispatch={recordEdit} siblings={all.map((x) => x.id)} first={k === 0} last={k === all.length - 1} />
           ))}

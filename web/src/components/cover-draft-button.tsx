@@ -25,6 +25,10 @@ export function CoverDraftButton({ n, company }: { n: string; company: string })
   const jobQuery = listQuery ? `?${listQuery}` : "";
   const [open, setOpen] = useState(false);
   const [savedBrief, setSavedBrief] = useState<Record<string, string> | null>(null);
+  const [autoBrief, setAutoBrief] = useState<Record<string, string> | null>(null);
+  const [loadingBrief, setLoadingBrief] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
   const job = useMemo(
     () => jobs.filter((j) => j.kind === "cover" && j.input === n).sort((a, b) => b.startedAt - a.startedAt)[0],
     [jobs, n],
@@ -32,14 +36,41 @@ export function CoverDraftButton({ n, company }: { n: string; company: string })
   const state = coverDraftButtonState(job);
   // savedBrief is lost when the user leaves the page, typically to read a failed
   // run's log, so fall back to the answers that run kept (#7441).
-  const prefill = savedBrief ?? storedCoverBrief(job?.brief);
+  const prefill = savedBrief ?? storedCoverBrief(job?.brief) ?? autoBrief;
+
+  const openWithAutofill = async () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    if (prefill) return;
+    setLoadingBrief(true);
+    setBriefError(null);
+    try {
+      const response = await fetch(`/api/cover-brief/${encodeURIComponent(n)}`);
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Could not prepare the cover-letter brief.");
+      setAutoBrief(body);
+    } catch (error) {
+      setBriefError(error instanceof Error ? error.message : "Could not prepare the cover-letter brief.");
+    } finally {
+      setLoadingBrief(false);
+    }
+  };
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     const data = new FormData(e.currentTarget);
     const brief = Object.fromEntries(["why", "problem", "approach", "tone"].map((k) => [k, String(data.get(k) ?? "")]));
     setSavedBrief(brief);
-    startJob({ title: `Cover letter · ${company}`, subtitle: "draft for this role", kind: "cover", input: n, page: `/pipeline/${n}`, brief });
+    const jobId = startJob({ title: `Cover letter · ${company}`, subtitle: "draft for this role", kind: "cover", input: n, page: `/pipeline/${n}`, brief });
+    if (!jobId) {
+      setSubmitting(false);
+      return;
+    }
     setOpen(false);
   };
 
@@ -61,7 +92,7 @@ export function CoverDraftButton({ n, company }: { n: string; company: string })
             <FileText className="size-3.5" /> View cover letter draft
           </Link>
           <button
-            onClick={() => setOpen((o) => !o)}
+            onClick={openWithAutofill}
             title="Draft the cover letter again"
             aria-expanded={open}
             className="inline-flex items-center justify-center rounded-full p-1 text-faint transition-colors hover:text-brand-text max-sm:min-h-[44px] max-sm:min-w-[44px]"
@@ -71,7 +102,7 @@ export function CoverDraftButton({ n, company }: { n: string; company: string })
         </span>
       ) : (
         <button
-          onClick={() => setOpen((o) => !o)}
+          onClick={openWithAutofill}
           aria-expanded={open}
           className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
           title="Draft a cover letter for this role with your AI CLI"
@@ -92,24 +123,26 @@ export function CoverDraftButton({ n, company }: { n: string; company: string })
       )}
       {open && (
         <form onSubmit={submit} aria-label="Cover letter questions" className="basis-full rounded-2xl border border-border bg-surface/50 p-4">
+          {loadingBrief && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-muted"><Loader2 className="size-4 animate-spin" /> Preparing hiring-manager answers…</p>}
+          {briefError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{briefError}</p>}
           {COVER_QUESTIONS.map((q) => (
             <label key={q.name} className="mb-3 block text-sm font-medium text-foreground">
               {q.label}
               <span className="block text-xs font-normal text-muted">{q.hint}</span>
-              <textarea name={q.name} required maxLength={1000} rows={2} defaultValue={prefill?.[q.name] ?? ""} className={fieldClass} />
+              <textarea key={`${q.name}-${autoBrief?.[q.name]?.slice(0, 12) ?? "saved"}`} name={q.name} required maxLength={1000} rows={3} defaultValue={prefill?.[q.name] ?? ""} disabled={loadingBrief} className={fieldClass} />
             </label>
           ))}
           <label className="mb-4 block text-sm font-medium text-foreground">
             Tone
-            <select name="tone" defaultValue={prefill?.tone || "mirror"} className={fieldClass}>
+            <select key={autoBrief?.tone ?? "saved"} name="tone" defaultValue={prefill?.tone || "mirror"} disabled={loadingBrief} className={fieldClass}>
               {Object.entries(COVER_TONES).map(([id, label]) => (
                 <option key={id} value={id}>{label}</option>
               ))}
             </select>
           </label>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="submit" className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground shadow-sm transition-colors hover:bg-brand-200 max-sm:min-h-[44px]">
-              <Mail className="size-3.5" /> Draft letter
+            <button type="submit" disabled={loadingBrief || submitting || !prefill} className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground shadow-sm transition-colors hover:bg-brand-200 disabled:opacity-50 max-sm:min-h-[44px]">
+              {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <Mail className="size-3.5" />} {submitting ? "Starting…" : "Draft letter"}
             </button>
             <CostBadge kind="spend" size="xs" />
             <button type="button" onClick={() => setOpen(false)} className="text-xs text-muted hover:text-brand-text max-sm:min-h-[44px]">

@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 import { careerOpsRoot, findReportFile, isRegularContainedFile, pdfPathStatusForReport, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { matchesTailoredCv, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
 import { markTrackerReady, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
@@ -16,6 +17,7 @@ import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
 import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
+import { refreshReportForCompleteCoverage, updateTrackerScore } from "./report-refresh.mjs";
 
 const EDITED_SUFFIX = "-edited";
 
@@ -155,6 +157,9 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
   const { edits, stale } = parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false };
+  for (const use of Object.values(edits.use)) {
+    if (use.kind === "custom") use.keywords = keywordsIn(use.text);
+  }
   const pdfExport = stale ? null : readPdfExport(raw);
   return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
 }
@@ -243,7 +248,7 @@ type CvVoice = {
 };
 
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
-export async function unsupportedRewriteClaims(text: string, bulletText: string): Promise<{ claims: string[]; warning: string | null }> {
+export async function unsupportedRewriteClaims(text: string, bulletText: string, summary = false): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
   const { verifyFacts, auditClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
@@ -252,7 +257,8 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   // <li> to its source bullet (bullet drift, #1411), and a bare string is not
   // a list item, so a rewrite that changed the verb would pass here and then
   // block the render on save.
-  const cv = verifyFacts(`<ul><li>${escapeHtml(text)}</li></ul>`, { sourcePaths: [cvPath, path.join(root, "article-digest.md")], configPath: path.join(root, "config", "cv-facts.json") });
+  const html = summary ? `<p>${escapeHtml(text)}</p>` : `<ul><li>${escapeHtml(text)}</li></ul>`;
+  const cv = verifyFacts(html, { sourcePaths: [cvPath, path.join(root, "article-digest.md")], configPath: path.join(root, "config", "cv-facts.json") });
   // Wording evidence is cv.md, same as the PDF gate. The tailored bullet is
   // not the candidate's own words. The fact audit below stays on this bullet.
   let cvText = "";
@@ -267,7 +273,51 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   return { claims, warning: voice.voiceDashWarning(issues) };
 }
 
-export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[] } | { ok: false; error: string };
+export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } } | { ok: false; error: string };
+
+function profileConfirmsUkWorkAuthorisation(root: string) {
+  try {
+    const profile = fs.readFileSync(path.join(root, "config", "profile.yml"), "utf8");
+    return /authorized_in:\s*\n(?:\s+-[^\n]*\n)*\s+-?\s*["']?United Kingdom["']?/i.test(profile)
+      && /^\s*needs_sponsorship:\s*false\s*$/mi.test(profile);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+function cvSupportsAnalyticalProfessionRoute(root: string) {
+  try {
+    const cv = fs.readFileSync(path.join(root, "cv.md"), "utf8");
+    return /\bBSc\b/i.test(cv)
+      && /commissioned survey research|survey analysis/i.test(cv)
+      && /evaluation frameworks|programme evaluation/i.test(cv);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+function refreshEvaluationAfterSave(load: Extract<StudioLoad, { ok: true }>, keywords: string[], total: number) {
+  const reportFile = findReportFile(load.reportNum);
+  if (!reportFile) return null;
+  const original = fs.readFileSync(reportFile, "utf8");
+  const refreshed = refreshReportForCompleteCoverage(original, {
+    present: keywords.length,
+    total,
+    keywords,
+    workAuthorized: profileConfirmsUkWorkAuthorisation(careerOpsRoot()),
+    professionEligible: cvSupportsAnalyticalProfessionRoute(careerOpsRoot()),
+  });
+  if (!refreshed.changed || !refreshed.score || !refreshed.decision) return null;
+
+  const trackerFile = resolveTrackerPath(careerOpsRoot());
+  const tracker = fs.readFileSync(trackerFile, "utf8");
+  const nextTracker = updateTrackerScore(tracker, load.reportNum, refreshed.score);
+  atomicWriteWithBackup(reportFile, refreshed.markdown);
+  if (nextTracker !== tracker) atomicWriteWithBackup(trackerFile, nextTracker);
+  return { score: refreshed.score, decision: refreshed.decision };
+}
 
 /**
  * Write the edited CV beside the original and render it through the same
@@ -277,7 +327,7 @@ export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings:
  */
 export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, edits: StudioEdits): Promise<RenderOutcome> {
   const root = careerOpsRoot();
-  const { view, added } = resolveStudio(load.doc, edits);
+  const { view, added, coverage } = resolveStudio(load.doc, edits);
   const html = renderBlocks(load.tree, view, { added });
   const outDir = path.join(root, "output");
   const editedStem = path.join(outDir, load.file.replace(/\.html$/i, EDITED_SUFFIX));
@@ -285,7 +335,9 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
   const editedPdf = `${editedStem}.pdf`;
   const previousHtml = fs.existsSync(editedHtml) ? fs.readFileSync(editedHtml, "utf8") : null;
   atomicWrite(editedHtml, html);
-  const format = /size:\s*a4/i.test(html) ? "a4" : "letter";
+  // The HTML builder declares the sheet through its body width. A plain
+  // template may have no @page size rule until the PDF renderer adds it.
+  const format = /(?:\bsize:\s*a4\b|\bmax-width:\s*210mm\b)/i.test(html) ? "a4" : "letter";
   const render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
   // A render over a warn-only page budget exits 0 but leaves nothing at
   // editedPdf (the PDF went to a sibling .overflow.pdf draft, #6377), so the
@@ -299,6 +351,7 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
   const warnings = render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean);
   const mark = await markTrackerReady({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, reportNum: load.reportNum });
   if (!mark.ok) warnings.push(`PDF rendered, but the tracker's PDF column was not updated${mark.data?.error ? `: ${mark.data.error}` : "."}`);
+  const verdict = refreshEvaluationAfterSave(load, coverage.present, coverage.present.length + coverage.missing.length);
   const index = await pdfPathStatusForReport(load.reportNum);
-  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings };
+  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings, ...(verdict ? { verdict } : {}) };
 }

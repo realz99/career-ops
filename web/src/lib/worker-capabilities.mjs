@@ -81,7 +81,7 @@ export const KNOWN_KINDS = Object.freeze(["pdf", "research", "evaluate", "fix-po
  *             The backend persists it. The agent must not write: the posting is
  *             untrusted input.
  * - fix-portal rewrites one portals.yml entry after finding a working ATS URL.
- * - cover     runs cover.md's web research and re-reads the posting url, then
+ * - cover     reads the completed evaluation report and CV locally, then
  *             returns the draft letter in its reply. It writes nothing.
  *
  * No kind here is search-only: every web-using kind is pointed at a url (the
@@ -93,7 +93,7 @@ const KIND_CAPABILITIES = Object.freeze({
   research: CAPS.networkReadOnly,
   evaluate: CAPS.networkReadOnly,
   "fix-portal": CAPS.workspaceWrite,
-  cover: CAPS.networkReadOnly,
+  cover: CAPS.localReadOnly,
 });
 
 /**

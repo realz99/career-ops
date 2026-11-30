@@ -45,8 +45,8 @@ export function leverCopy() {
     holdingHint: "Hard stops force Skip. They do not change the score.",
     closeTitle: "CV gaps",
     closeHint: "Gaps in the match between your CV and the role. The match dimension can move the score.",
-    verifyTitle: "Check the evidence",
-    verifyHint: "Open questions. Evidence confidence does not change the 1 to 5 score.",
+    verifyTitle: "Application details",
+    verifyHint: "Confirm before submission. These details do not change the 1 to 5 score.",
     strengthsTitle: "Working for you",
     strengthsHint: "The strongest matches named for this role.",
   };

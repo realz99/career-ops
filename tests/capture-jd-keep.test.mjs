@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { captureJd } from '../capture-jd.mjs';
 
 const URL_A = 'https://jobs.example.invalid/role/1';
-const CSJ = 'https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=1234567';
-const CSJ_SEARCH = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${Buffer.from('joblist_view_vac=1234567&x=1').toString('base64')}`;
-const ADVERT = 'Analyst\n\nSome Department\n\nApply before 11:55 pm on Tuesday 10th December 2030\n\nReference number\n\n1\n\nSalary\n\n2\n\nJob grade\n\nHEO\n\nJob summary\n\nWork.';
+const CSJ = 'https://www.civilservicejobs.service.gov.uk/csr/jobs.cgi?jcode=2023116';
+const CSJ_SEARCH = `https://www.civilservicejobs.service.gov.uk/csr/index.cgi?SID=${Buffer.from('joblist_view_vac=2023116&x=1').toString('base64')}`;
+const ADVERT = 'Analyst\n\nSome Department\n\nApply before 11:55 pm on Thursday 10th December 2026\n\nReference number\n\n1\n\nSalary\n\n2\n\nJob grade\n\nHEO\n\nJob summary\n\nWork.';
 
 function scratch(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'capture-keep-'));

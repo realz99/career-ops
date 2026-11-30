@@ -61,7 +61,7 @@ Run `npm run jd:similarity -- {bundle-root}/jd/current.md {bundle-root}/jd/previ
 11. Select top 3-4 most relevant projects for the job. If `cv.md` carries an Awards / Honors section, populate `awards[]` with the entries that support this role — for an early-career candidate a contest medal or dean's list often outranks a thin project. Omit the key when there is nothing to list and the section disappears entirely; never invent an award to fill it
 12. Reorder experience bullets by JD relevance and by the risk map: strongest matching evidence first
 13. Build competency grid from JD requirements (6-8 keyword phrases), prioritizing `existing` and `supportedByResume` skills from Step 4 — never a `gap` skill
-14. Inject keywords naturally into existing achievements (NEVER invent)
+14. Fill gaps in the draft using **Evidence and bullet writing** below
 15. Apply the six-second clarity gate from `modes/heuristics/recruiter-side.md`: top third must make target role, strongest fit, and proof obvious
 16. Read `name` from `config/profile.yml` → normalize to kebab-case lowercase (e.g. "John Doe" → "john-doe") → `{candidate}`
 17. Build the render payload (see the **JSON Input Schema** below) from the tailored content — emit compact structured JSON, **not** full HTML markup — and write it to `/tmp/cv-{candidate}-{company}.json` — if a report number is already assigned for this run (auto-pipeline, batch, or any parallel fan-out per AGENTS.md "Parallel fan-outs"), include it: `/tmp/cv-{candidate}-{report}-{company}.json`. Two parallel agents handling the same company on the same day (two reqs at one employer) otherwise write the *same* temp path and can silently read each other's JSON. Wherever a later step names `/tmp/cv-{candidate}-{company}.json` (or its `-ats` variant), use this same path, including the `-{report}` segment when present.
@@ -188,6 +188,13 @@ Examples of legitimate reformulation:
 - JD says "reusable UI components" and CV says "reusable React components" → change to "reusable UI components with React"
 
 **NEVER add skills that the candidate does not have. Only reword real experience using the exact JD vocabulary — a swapped or mapped term must mean the same thing and be backed by the same role, never broadening the candidate's actual scope.**
+
+## Evidence and bullet writing
+
+- Work through the vacancy's essential criteria and duties in priority order. For each item that looks thin or absent in the draft, search the complete `cv.md` and `article-digest.md` if present, then check candidate-confirmed evidence available in the current session. Use these sources to add missing relevant duties, projects, methods and outcomes, including detail previously buried in another CV section. Read `modes/_profile.md` and `modes/_custom.md` if present for candidate framing and formatting preferences.
+- Use the advert and evaluation as a checklist for what to demonstrate. Build a private map of the criterion, real source detail and the role or project where it belongs. Add or expand a bullet when that evidence makes the match clearer. Describe ordinary steps already implied by confirmed work at the level the source supports. Keep evidence whose employer is unclear in the summary or skills. Carry over formal job titles, dates and the candidate's level of ownership. Source specific tools used on a project, named methodologies, credentials, eligibility, scale and measured results before adding them. Use related experience for a transferable criterion and name any material evidence still needed outside the CV.
+- Lead each substantive bullet with a specific active verb. Name the method, tool or deliverable and explain the result, decision supported or practical value. Quantify with a verified number and its context where available. For unmeasured work, use a documented deliverable or qualitative impact. Show soft skills through actions. Use the requested language and the vacancy's spelling conventions.
+- Keep the CV photo-free by default. Use `**double asterisks**` only around a short, source-backed impact phrase or metric with context. Keep the rest of the bullet in regular weight and use no colour coding for its elements.
 
 ## Template HTML
 

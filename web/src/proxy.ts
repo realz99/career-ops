@@ -21,8 +21,12 @@ import {
 // from a chrome-extension:// origin, which Fetch Metadata always reports as
 // "cross-site", so every one of its requests is refused otherwise.
 export function proxy(req: NextRequest) {
+  // The extension enters through a static page with no user data. It starts
+  // a same-origin navigation to Today. The host guard still applies here.
+  const companionEntry = req.method === "GET" && req.nextUrl.pathname === "/copilot-entry.html"
+    && req.headers.get("sec-fetch-mode") === "navigate" && req.headers.get("sec-fetch-dest") === "document";
   const decision = checkRequest({
-    secFetchSite: req.headers.get("sec-fetch-site"),
+    secFetchSite: companionEntry ? "none" : req.headers.get("sec-fetch-site"),
     origin: req.headers.get("origin"),
     host: req.headers.get("host"),
     allowedHosts: parseAllowedHosts(process.env.CAREER_OPS_WEB_ALLOWED_HOSTS),

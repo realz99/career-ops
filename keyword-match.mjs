@@ -125,6 +125,13 @@ export function expandTerms(keyword) {
   const k = normalizeText(keyword);
   const forms = variantForms(k);
   const terms = new Set(forms);
+  // An explicit alternative sharing a noun, e.g. "quantitative and/or
+  // qualitative data", can be evidenced by either complete phrase.
+  const alternatives = /^([\p{L}-]+) and\/or ([\p{L}-]+) (.+)$/u.exec(k);
+  if (alternatives) {
+    const [, a, b, noun] = alternatives;
+    for (const modifier of [a, b]) for (const term of variantForms(`${modifier} ${noun}`)) terms.add(term);
+  }
   for (const group of SYNONYMS) {
     if (!forms.some((form) => group.includes(form))) continue;
     for (const member of group) {

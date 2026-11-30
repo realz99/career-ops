@@ -142,12 +142,11 @@ test("pdf cannot reach the network on either runtime", () => {
   }
 });
 
-test("cover drafts with web research but writes nothing", () => {
-  // Given cover.md Step 3 runs web searches and slug mode re-reads the posting url
+test("cover drafts from the completed evaluation with local reads only", () => {
+  // The report already contains the archived posting, research and keywords.
   const caps = capabilitiesFor("cover");
 
-  // Then it fetches like research and never holds a write tool
-  assert.equal(caps, CAPS.networkReadOnly);
+  assert.equal(caps, CAPS.localReadOnly);
   assert.equal(grantsWriteCapability(toolScopeFor("cover")), false);
   assert.ok(KNOWN_KINDS.includes("cover"), "guards that iterate KNOWN_KINDS must reach cover");
 });
