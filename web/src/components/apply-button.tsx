@@ -60,7 +60,7 @@ export function ApplyButton({
       }
       title={
         quiet
-          ? "Below the apply line or flagged caution. Opens the form pre-filled. You review and submit it yourself."
+          ? "Below the apply line or flagged caution: advisory only. Opens the form pre-filled. You review and submit it yourself."
           : "Opens the form pre-filled. You review and submit it yourself."
       }
     >

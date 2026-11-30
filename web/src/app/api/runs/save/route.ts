@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import fs from "node:fs";
-import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
+import { safeRunId, writeRunLog } from "@/lib/run-log.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
 
@@ -26,7 +25,7 @@ type Body = {
 export async function POST(req: Request) {
   const b = await readJsonObject<Body>(req);
   if (!b) return NextResponse.json({ error: "bad json" }, { status: 400 });
-  const safeId = String(b.id ?? "").replace(/[^a-z0-9_-]/gi, "");
+  const safeId = safeRunId(b.id);
   if (!safeId) return NextResponse.json({ error: "id required" }, { status: 400 });
   if (b.status !== undefined && b.status !== "done" && b.status !== "gated") return NextResponse.json({ error: "invalid status" }, { status: 400 });
   const gate = b.status === "gated" ? b.gate : undefined;
@@ -36,36 +35,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "invalid evaluation stop" }, { status: 400 });
   }
 
-  const dir = path.join(careerOpsRoot(), ".career-ops-web", "runs");
   try {
-    fs.mkdirSync(dir, { recursive: true });
-  } catch {
-    return NextResponse.json({ error: "mkdir failed" }, { status: 500 });
-  }
-  const steps = (Array.isArray(b.steps) ? b.steps : []).map((s) => `- ${s.kind === "tool" ? `🔧 ${s.label}` : s.label}`).join("\n");
-  const verdict = b.result?.score != null ? `${b.result.score}/5 — ${b.result.summary || ""}` : "—";
-  const md = `# Web run · ${b.title || b.id}
-
-- id: ${b.id}
-- page: ${b.page || "-"}
-- input: ${b.input || "-"}
-${b.status ? `- status: ${b.status}\n` : ""}- verdict: ${verdict}
-${gate ? `
-## Evaluation stop
-- reason: ${gate.reason}
-- confirmation required: ${gate.confirmationRequired ? "yes" : "no"}
-
-${gate.message.trim()}
-` : ""}
-
-## Steps
-${steps}
-
-## Output
-${b.output || ""}
-`;
-  try {
-    fs.writeFileSync(path.join(dir, `${safeId}.md`), md);
+    writeRunLog(careerOpsRoot(), { ...b, id: safeId, gate, title: b.title || b.id, disconnectedAt: undefined, error: undefined });
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });

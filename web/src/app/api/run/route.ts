@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { localISODate } from "@/lib/followups";
 import { accumulateTokens, createAgentTextJoiner, isFatalGenericStderr, killMsForKind, noOutputError, timeoutMessage } from "@/lib/run-cli-support.mjs";
@@ -15,6 +16,7 @@ import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data
 import { resolvePdfPaths, type PdfPaths } from "@/lib/pdf-paths.mjs";
 import { renderAndMarkPdf, writeCvHtml, pdfRunOutcome } from "@/lib/pdf-render.mjs";
 import { materializeTailoredCv, withSharedPdfPath } from "@/lib/cv-from-json.mjs";
+import { trimCvPayload } from "@/lib/cv-trim.mjs";
 import { saveBuiltCv } from "@/lib/pdf-run-save.mjs";
 import { createCvEnvelopeFilter } from "@/lib/cv-envelope.mjs";
 import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
@@ -37,7 +39,10 @@ import { writeEvaluationInstructions } from "@/lib/evaluation-instructions-file.
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
 import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
+import { readRoleContext, savedPosting } from "@/lib/role-context";
 import { createPostingKeeper } from "@/lib/posting-keeper.mjs";
+import { alreadyEvaluatingMessage, claimEvaluation, isEvaluationActive } from "@/lib/active-evaluations.mjs";
+import { safeRunId, verdictOf, writeRunLog } from "@/lib/run-log.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,12 +56,36 @@ function withKeptNote(obj: unknown, note: string): unknown {
   return obj;
 }
 
+// Is this run still going? A page whose stream dropped asks before it says so.
+export async function GET(req: Request) {
+  const runId = safeRunId(new URL(req.url).searchParams.get("runId"));
+  return Response.json({ active: isEvaluationActive(careerOpsRoot(), runId) });
+}
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown; jobDescription?: unknown }>(req);
+  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown; jobDescription?: unknown; runId?: unknown; title?: unknown; page?: unknown; reevaluate?: unknown }>(req);
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
   const { kind = "evaluate", cliId: requestedCliId, brief } = body;
+  const runId = safeRunId(body.runId) || `job-${Date.now()}-server`;
   const evaluation = kind === "evaluate" ? parseEvaluationOptions(body.evaluationSections) : undefined;
   if (evaluation && !evaluation.ok) return Response.json({ error: evaluation.error }, { status: 400 });
+  // Score a tracked role again from its saved advert and the context the candidate
+  // saved for it. The server reads both, so a page cannot swap in another advert.
+  const reevaluate = kind === "evaluate" && typeof body.reevaluate === "string" ? body.reevaluate : "";
+  let candidateContext = "";
+  if (reevaluate) {
+    let context: string | null;
+    try {
+      context = readRoleContext(reevaluate);
+    } catch {
+      return Response.json({ error: "The saved context could not be read. No AI run was started." }, { status: 500 });
+    }
+    const saved = context === null ? null : savedPosting(reevaluate);
+    if (!saved) return Response.json({ error: "This role has no saved job description to score again. Paste the advert into the Job description box on Today." }, { status: 422 });
+    candidateContext = context ?? "";
+    body.input = saved.url;
+    body.jobDescription = saved.description;
+  }
   const posting = kind === "evaluate" ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
   if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
   let input = posting?.url ?? body.input ?? "";
@@ -71,8 +100,16 @@ export async function POST(req: Request) {
   // Keep the posting before anything below can refuse or fail the run.
   const keeper = createPostingKeeper(runCoreCli);
   let userRootOk = false;
+  // Held until the worker and its report save finish, page or no page.
+  let claim: { release: () => void } | null = null;
+  let workerStarted = false;
   const respond = async (run: () => Promise<Response>): Promise<Response> => {
-    const res = await run();
+    let res: Response;
+    try {
+      res = await run();
+    } finally {
+      if (!workerStarted) claim?.release();
+    }
     // Refused before a worker started: keep at least the link, and say so.
     if (kind !== "evaluate" || res.ok || !userRootOk) return res;
     if (!keeper.kept && input) await keeper.keepLink(input);
@@ -253,6 +290,17 @@ export async function POST(req: Request) {
   // Hold the tracker guard through evaluation persistence / PDF marking. Build
   // the prompt inside the same try so preparation failures release it too. It is
   // taken before the JD prefetch, so a row delete cannot land in that window.
+  if (kind === "evaluate") {
+    const claimed = claimEvaluation({ root: careerOpsRoot(), url: input, jobDescription, runId });
+    if (!claimed.ok) {
+      const message = alreadyEvaluatingMessage(claimed.startedAt);
+      return new Response(`${JSON.stringify({ type: "status", label: message })}\n${JSON.stringify({ type: "done", tokens: 0 })}\n`, {
+        status: 200,
+        headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    claim = claimed;
+  }
   const writeToken = kind === "evaluate" || kind === "pdf" ? acquireTrackerWrite() : null;
   let child;
   let instructionFile: ReturnType<typeof writeEvaluationInstructions> | undefined;
@@ -327,6 +375,7 @@ export async function POST(req: Request) {
       prefetchedJd,
       pastedJd,
       closedEvidence,
+      candidateContext,
     });
 
     const isClaude = cliId === "claude";
@@ -362,6 +411,7 @@ export async function POST(req: Request) {
       { cwd: careerOpsRoot(), env: process.env },
       { cliId, capabilities },
     );
+    workerStarted = true;
     if (instructionFile) child.once("close", instructionFile.cleanup);
     if (spill.cleanup) child.once("close", spill.cleanup);
   } catch (e) {
@@ -403,7 +453,53 @@ export async function POST(req: Request) {
   // actually closes and any render or persist work has finished.
   const finishRun = createRunFinalizer(child, () => {
     if (writeToken !== null) releaseTrackerWrite(writeToken);
+    claim?.release();
   });
+  // An evaluation outlives its page: disconnecting stops the stream, not the
+  // worker. The log the page would have saved is kept here and written at the end.
+  let disconnectedAt: string | null = null;
+  let terminalSent = false;
+  const detach = () => {
+    disconnectedAt ??= new Date().toISOString();
+    if (heartbeat) clearInterval(heartbeat);
+  };
+  const logSteps: { kind: string; label: string }[] = [];
+  let logText = "";
+  let logVerdict = "";
+  type Terminal = { type: string; msg?: string; reason?: string; message?: string; confirmationRequired?: boolean };
+  let terminal: Terminal | null = null;
+  const recordEvent = (obj: unknown) => {
+    const ev = obj as Terminal & { text?: string; name?: string; label?: string };
+    if (ev.type === "tool") logSteps.push({ kind: "tool", label: ev.name ?? "" });
+    else if (ev.type === "status") logSteps.push({ kind: "status", label: ev.label ?? "" });
+    else if (ev.type === "text") {
+      const full = logText + (ev.text ?? "");
+      logVerdict = full.match(/VERDICT:[^\n]*/i)?.[0] ?? logVerdict;
+      logText = full.slice(-8000);
+    } else if (ev.type === "done" || ev.type === "gated" || ev.type === "error") {
+      terminal ??= ev; // the page also keeps the first one
+    }
+  };
+  const saveDetachedLog = () => {
+    const end = terminal as Terminal | null;
+    try {
+      writeRunLog(careerOpsRoot(), {
+        id: runId,
+        title: typeof body.title === "string" ? body.title.slice(0, 300) : undefined,
+        page: typeof body.page === "string" ? body.page.slice(0, 300) : undefined,
+        input,
+        status: end?.type ?? "error",
+        disconnectedAt: disconnectedAt ?? undefined,
+        gate: end?.type === "gated" ? { reason: end.reason ?? "", message: end.message ?? "", confirmationRequired: end.confirmationRequired === true } : undefined,
+        error: end?.type === "error" ? end.msg : undefined,
+        result: end?.type === "done" ? verdictOf(logVerdict || logText) : undefined,
+        steps: logSteps,
+        output: logText,
+      });
+    } catch (err) {
+      console.error("[career-ops] Failed to write the run log:", err);
+    }
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let buf = "";
@@ -457,12 +553,23 @@ export async function POST(req: Request) {
       killer = setTimeout(() => {
         killedByTimeout = true;
         try { child.kill("SIGTERM"); } catch { /* ignore */ }
+        // Nobody may be watching, so a worker that ignores SIGTERM must still end.
+        if (kind === "evaluate") {
+          const force = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, 15_000);
+          force.unref?.();
+          child.once("close", () => clearTimeout(force));
+        }
       }, killMs);
       const send = (obj: unknown) => {
         if (closed) return;
+        const noted = withKeptNote(obj, keeper.note);
+        if (kind === "evaluate") recordEvent(noted);
+        if (disconnectedAt) return;
         try {
-          controller.enqueue(enc.encode(JSON.stringify(withKeptNote(obj, keeper.note)) + "\n"));
+          controller.enqueue(enc.encode(JSON.stringify(noted) + "\n"));
+          if (terminal) terminalSent = true;
         } catch {
+          if (kind === "evaluate") return detach();
           // The client is gone. Stop the heartbeat here rather than waiting for
           // close(): the child can still run for minutes (maxDuration 800s), and
           // a user retrying a failed run would otherwise accumulate one live
@@ -485,6 +592,7 @@ export async function POST(req: Request) {
       if (fencing.notice) send({ type: "status", label: fencing.notice });
       if (substitution) send({ type: "status", label: substitution });
       if (keeper.note) send({ type: "status", label: keeper.note });
+      if (kind === "evaluate") send({ type: "status", label: "Analysing the job description and your career evidence…" });
       // Time-based keepalive. The stream is silent whenever the agent is thinking
       // or inside a long tool call, and in pdf mode it is silent for the whole
       // 15-25 KB <<cv-html>> envelope (cvFilter swallows every byte). Measured
@@ -496,6 +604,8 @@ export async function POST(req: Request) {
       // Unknown event types are ignored by the client's switch, so old tabs are safe.
       heartbeat = setInterval(() => send({ type: "keepalive" }), 10_000);
       const close = () => {
+        // Before finishRun: once the claim is gone the log must already be there.
+        if (!closed && disconnectedAt) saveDetachedLog();
         // Resource cleanup is independent of whether the client can still read.
         finishRun();
         if (!closed) {
@@ -640,7 +750,7 @@ export async function POST(req: Request) {
           close();
         }
       };
-      const renderPdf = async (paths: PdfPaths, format: "letter" | "a4", ats?: { html: string; finalPdf: string } | null) => {
+      const renderPdf = async (paths: PdfPaths, format: "letter" | "a4", ats?: { html: string; finalPdf: string } | null, trim?: Parameters<typeof renderAndMarkPdf>[0]["trim"]) => {
         send({ type: "status", label: "Rendering PDF…" });
         try {
           const result = await renderAndMarkPdf({
@@ -652,6 +762,7 @@ export async function POST(req: Request) {
             format,
             reportNum: paths.reportNum,
             ats,
+            trim,
           });
           if (result.kind === "render-failed") {
             send({ type: "error", msg: result.error.slice(0, 1500) });
@@ -735,7 +846,7 @@ export async function POST(req: Request) {
             // Tracked so cancel() can defer releasing writeToken until this
             // settles. close() happens once rendering finishes, not here.
             pdfRenderPromise = withSharedPdfPath(pdfPaths.html, async () => {
-              let scratchDir = "";
+              const scratchDirs: string[] = [];
               try {
                 // The profile outranks the agent's pick, and auto maps the
                 // country it named, both through the core (core/page-format.mjs).
@@ -747,10 +858,9 @@ export async function POST(req: Request) {
                   country: envelope.country,
                 });
                 sendWarnings(sheet.warnings);
-                await saveBuiltCv({
-                  build: async () => {
+                const buildCv = async (payload?: Record<string, unknown>) => {
                     const built = await materializeTailoredCv({
-                      envelope: { ...envelope, format: sheet.format },
+                      envelope: { ...envelope, ...(payload ? { payload } : {}), format: sheet.format },
                       coreRoot: resolveCodeRoot(process.cwd(), process.env),
                       dataRoot: careerOpsRoot(),
                       cvTemplate,
@@ -760,14 +870,28 @@ export async function POST(req: Request) {
                       finalPdf: pdfPaths.finalPdf,
                       ats: body.ats === true,
                     });
-                    if (built.ok && built.scratchDir) scratchDir = built.scratchDir;
+                    if (built.ok && built.scratchDir) scratchDirs.push(built.scratchDir);
                     return built;
-                  },
+                };
+                const trim = async (attempt: number) => {
+                  if (!("payload" in envelope) || !envelope.payload) return null;
+                  const { readLockedSections } = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ pathToFileURL(path.join(codeRoot, "theme-style.mjs")).href);
+                  const locked: string[] = readLockedSections(getProfilePath(careerOpsRoot()));
+                  const advert = fs.readFileSync(/* turbopackIgnore: true */ path.resolve(careerOpsRoot(), pdfPaths.reportFile), "utf8");
+                  const { payload, removed } = trimCvPayload(envelope.payload as Record<string, unknown>, attempt, advert, locked);
+                  if (!removed.length) return null;
+                  send({ type: "status", label: `Over the page limit: trimming (attempt ${attempt})…` });
+                  const built = await buildCv(payload);
+                  if (!built.ok || !writeCvHtml({ pdfPaths, html: built.html }).ok) return null;
+                  return { removed, warnings: built.warnings, ats: built.ats };
+                };
+                await saveBuiltCv({
+                  build: () => buildCv(),
                   isClosed: () => closed,
                   onError: (error) => send({ type: "error", msg: error.slice(0, 200) }),
                   onWarnings: sendWarnings,
                   save: (built) => saveCv(pdfPaths, { html: built.html }),
-                  render: (built) => renderPdf(pdfPaths, sheet.format, built.ats),
+                  render: (built) => renderPdf(pdfPaths, sheet.format, built.ats, trim),
                 });
               } catch (e) {
                 send({ type: "error", msg: `PDF rendering crashed unexpectedly: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200) });
@@ -776,7 +900,7 @@ export async function POST(req: Request) {
                 // and a throw here used to skip close(), which holds the stream
                 // and the tracker-write guard after the PDF is already done.
                 try {
-                  if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
+                  for (const scratchDir of scratchDirs) fs.rmSync(scratchDir, { recursive: true, force: true });
                 } catch {
                   // The run already reported its outcome. A leftover scratch dir is the smaller failure.
                 } finally {
@@ -833,6 +957,9 @@ export async function POST(req: Request) {
       });
     },
     cancel() {
+      // The page left mid-run: let the evaluation finish and save. After a done or
+      // error event there is nothing left to save, so that falls through and stops.
+      if (kind === "evaluate" && !closed && !terminalSent) return detach();
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
       if (killer) clearTimeout(killer);

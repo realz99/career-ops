@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { scoreTone } from "@/lib/format";
 import { resolveCliId } from "@/lib/saved-cli";
 import { createWorkerFeedback } from "@/lib/worker-feedback.mjs";
+import { droppedConnectionLabel } from "@/lib/job-error-hint.mjs";
 import { readJobStream } from "@/lib/job-stream.mjs";
 import { createJobsPersister, restoreStoredJobs, saveJobsAfterOpen } from "@/lib/jobs-persist.mjs";
 import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
@@ -37,7 +38,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; brief?: Record<string, string>; evaluationSections?: string[]; jobDescription?: string };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; brief?: Record<string, string>; evaluationSections?: string[]; jobDescription?: string; reevaluate?: string };
 
 type Ctx = {
   jobs: Job[];
@@ -65,6 +66,16 @@ function maxParallelRuns(): number {
 }
 // One pool per tab, shared by every JobsProvider render.
 const runSlots = createRunSlots(maxParallelRuns);
+
+async function droppedRunLabel(runId: string): Promise<string> {
+  try {
+    const res = await fetch(`/api/run?runId=${encodeURIComponent(runId)}`);
+    const status = await res.json();
+    return droppedConnectionLabel(res.ok ? status?.active : null);
+  } catch {
+    return droppedConnectionLabel(null);
+  }
+}
 
 function parseVerdict(text: string): JobResult {
   const m = text.match(/VERDICT:\s*([\d.]+)\s*\/\s*5\s*[—:|-]+\s*(.+)/i);
@@ -244,7 +255,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             const res = await fetch("/api/run", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, brief: opts.brief, evaluationSections: opts.evaluationSections, jobDescription: opts.jobDescription }),
+              body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, brief: opts.brief, evaluationSections: opts.evaluationSections, jobDescription: opts.jobDescription, reevaluate: opts.reevaluate, runId: id, title: opts.title, page: opts.page }),
             });
             if (!res.ok || !res.body) {
               const e = await res.json().catch(() => ({}));
@@ -267,7 +278,10 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               }
             });
             if (completion.status === "error") {
-              finish("error", completion.message);
+              // A dropped page does not stop an evaluation, so ask the server before
+              // telling the user to run it again.
+              const dropped = opts.kind === "evaluate" && completion.message === "Connection error";
+              finish("error", dropped ? await droppedRunLabel(id) : completion.message);
               return;
             }
             doneTokens = completion.tokens ?? 0;

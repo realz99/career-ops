@@ -8,6 +8,7 @@ import { EvaluationOptions, useEvaluationOptions } from "@/components/evaluation
 import { FULL_EVALUATION } from "@/lib/evaluation-options.mjs";
 import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
+import { JobProgress } from "@/components/jobs/job-progress";
 
 export function QuickEvaluate() {
   const { startJob, jobs } = useJobs();
@@ -19,7 +20,8 @@ export function QuickEvaluate() {
   const [captureTitle, setCaptureTitle] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const { sections, setSections } = useEvaluationOptions();
-  const status = jobs.find((job) => job.id === jobId)?.status;
+  const activeJob = jobs.find((job) => job.id === jobId);
+  const status = activeJob?.status;
   const running = status === "running";
 
   useEffect(() => {
@@ -98,14 +100,8 @@ export function QuickEvaluate() {
       page: "/",
       evaluationSections: sections,
     });
-    if (posting.description) {
-      setJobId(id);
-      setHint("");
-    } else {
-      setJobId(null);
-      setUrl("");
-      setHint("Evaluating — watch it in the Workers tray.");
-    }
+    setJobId(id);
+    setHint("");
   }
 
   return (
@@ -161,7 +157,17 @@ export function QuickEvaluate() {
         <summary className="cursor-pointer text-xs text-brand-text">Evaluation options · {sections.length === FULL_EVALUATION.length ? "full evaluation" : `${sections.length} optional sections`}</summary>
         <div className="mt-3"><EvaluationOptions sections={sections} onChange={setSections} /></div>
       </details>
-      <p role="status" className="mt-1 text-xs text-muted">{running ? "Evaluating — watch it in the Workers tray." : hint}</p>
+      {running && activeJob && (
+        <div className="mt-3 max-w-xl rounded-xl border border-border bg-surface/50 px-3 py-2.5">
+          <JobProgress job={activeJob} />
+          <p role="status" className="mt-1.5 text-xs text-muted">{activeJob.steps.at(-1)?.label || "Starting evaluation…"}</p>
+        </div>
+      )}
+      {!running && (
+        <p role="status" className="mt-1 text-xs text-muted">
+          {activeJob && activeJob.status !== "done" ? activeJob.steps.at(-1)?.label || hint : hint}
+        </p>
+      )}
     </div>
   );
 }

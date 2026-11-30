@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { jobErrorHint } from "../../src/lib/job-error-hint.mjs";
+import { droppedConnectionLabel, jobErrorHint } from "../../src/lib/job-error-hint.mjs";
 
 /** Build a minimal error job whose terminal step carries `label`. */
 function errorJob(label, text = "") {
@@ -177,4 +177,15 @@ test("done job -> no hint", () => {
 
 test("error job with no steps -> no hint (defensive)", () => {
   assert.equal(jobErrorHint({ status: "error", text: "", steps: [] }), null);
+});
+
+test("a dropped evaluation says it is still running, and never asks for a re-run", () => {
+  assert.equal(droppedConnectionLabel(true), "Connection to the page dropped. The evaluation is still running and will appear in Pipeline.");
+  assert.match(droppedConnectionLabel(false), /has ended: check Pipeline/);
+  assert.equal(droppedConnectionLabel(null), "Connection error");
+  assert.equal(jobErrorHint(errorJob(droppedConnectionLabel(true))), null);
+  for (const label of ["Connection error", "Interrupted (page reloaded)"]) {
+    const hint = jobErrorHint({ ...errorJob(label), kind: "evaluate" });
+    assert.match(hint.text, /may still be running: check Pipeline/);
+  }
 });

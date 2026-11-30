@@ -8,6 +8,7 @@ import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { jobErrorHint } from "@/lib/job-error-hint.mjs";
 import { cn } from "@/lib/cn";
 import { isFencingNotice } from "@/lib/cli-fencing.mjs";
+import { JobProgress } from "@/components/jobs/job-progress";
 
 // Humanize raw agent tool names into what the user actually cares about, so a
 // multi-minute evaluation reads as progress instead of a cryptic tool dump (#8).
@@ -131,11 +132,13 @@ export function WorkerCard({
       <div className={cn("mt-1 text-muted", inline ? "text-xs" : "text-[10px]")}>
         {job.subtitle && <span>{job.subtitle} · </span>}{jobStateLabel(job)}
       </div>
-      <div className={cn("mt-1.5 w-full overflow-hidden rounded-full bg-surface-hover", inline ? "h-1.5" : "h-1")}>
+      <div className="mt-1.5">
         {job.status === "running" ? (
-          <div className="job-indeterminate h-full w-full" />
+          <JobProgress job={job} compact={!inline} showLabel={inline} />
         ) : (
-          <div className={cn("h-full w-full rounded-full", tone.bar)} />
+          <div className={cn("w-full overflow-hidden rounded-full bg-surface-hover", inline ? "h-1.5" : "h-1")}>
+            <div className={cn("h-full w-full rounded-full", tone.bar)} />
+          </div>
         )}
       </div>
       {(bottom || running) && (

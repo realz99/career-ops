@@ -82,6 +82,17 @@ const HINTS = {
   interrupted: { kind: "interrupted", text: "The run was interrupted — re-run it." },
 };
 
+const RUN_CONTINUES = "Connection to the page dropped. The evaluation is still running and will appear in Pipeline.";
+const RUN_ENDED = "Connection to the page dropped. The evaluation has ended: check Pipeline before running it again.";
+// The server could not be asked: an evaluation it had started may still be going.
+const RUN_UNKNOWN = "Connection to the page dropped. If the evaluation had started, it may still be running: check Pipeline before running it again.";
+
+/** What to say when a run's stream dropped. `active` is null when the server did not answer. */
+export function droppedConnectionLabel(active) {
+  if (active === true) return RUN_CONTINUES;
+  return active === false ? RUN_ENDED : "Connection error";
+}
+
 /** The message set on the job's last step — the authoritative terminal cause. */
 function lastStepLabel(job) {
   if (!job || job.status !== "error") return "";
@@ -93,6 +104,10 @@ function lastStepLabel(job) {
 export function jobErrorHint(job) {
   const label = lastStepLabel(job);
   if (!label) return null;
+  if (label === RUN_CONTINUES || label === RUN_ENDED) return null; // says it all
+  if (job.kind === "evaluate" && (label === "Connection error" || label === "Interrupted (page reloaded)")) {
+    return { kind: label === "Connection error" ? "connection" : "interrupted", text: RUN_UNKNOWN };
+  }
   if (label === "Connection error") return HINTS.connection;
   if (label === "Interrupted (page reloaded)") return HINTS.interrupted;
   // "API key" or "login" inside a 429 line is why the limit fired.
