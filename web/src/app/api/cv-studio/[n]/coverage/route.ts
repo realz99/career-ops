@@ -76,6 +76,7 @@ Rules:
 5. Do not copy a whole JD duty, add a keyword list, use future-tense aspirations, or move evidence between employers. Keep each bullet under 300 characters.
 6. Revise a bullet only once. Combine related missing phrases naturally in one bullet when appropriate.
 7. Evidence must be copied EXACTLY from that role's sources. Basis is "direct" if the source says the task, otherwise "logical". Explain the connection in one short rationale.
+8. Apply a Humanizer edit to every revised bullet in this same pass. Use British English, plain verbs and varied natural sentence structure. Remove staged phrasing, forced contrasts, em dashes, inflated claims, sales language, keyword stuffing and chatbot residue while keeping every requested JD phrase intact.
 
 Return one compact JSON line and nothing else: {"suggestions":[{"id":"existing bullet id","text":"revised bullet","evidence":"exact source sentence","keywords":["verbatim missing phrase"],"basis":"logical","rationale":"why this follows from the anchor"}]}.\n${JSON.stringify({ missingKeywords: [...available], recentRolesInPriorityOrder: passEntries, relevantJobDuties: context })}`;
     const run = await runRewrite(body.cliId, prompt);

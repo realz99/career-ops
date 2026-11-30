@@ -41,7 +41,9 @@ const KEEPALIVE_BYTES = 60_000;
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
 export function CvStudio({ n }: { n: string }) {
-  const listQuery = pipelineQuery(useSearchParams().toString());
+  const searchParams = useSearchParams();
+  const listQuery = pipelineQuery(searchParams.toString());
+  const autoMaximise = searchParams.get("auto") === "maximise";
   const reportHref = `/pipeline/${encodeURIComponent(n)}${listQuery ? `?${listQuery}` : ""}`;
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   useEffect(() => {
@@ -67,12 +69,12 @@ export function CvStudio({ n }: { n: string }) {
           <p className="mt-2 text-sm text-muted">{REASONS[load.reason]?.body ?? "Reload the page to try again."}</p>
         </div>
       )}
-      {load.kind === "ready" && <Studio n={n} data={load.data} />}
+      {load.kind === "ready" && <Studio n={n} data={load.data} autoMaximise={autoMaximise} />}
     </div>
   );
 }
 
-function Studio({ n, data }: { n: string; data: Loaded }) {
+function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximise: boolean }) {
   const { doc, tree } = data;
   const [edits, dispatchEdit] = useReducer((e: StudioEdits, a: StudioAction) => studioReducer(e, a, doc), data.edits);
   const history = useRef<StudioEdits[]>([]);
@@ -106,6 +108,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
   const [pdfRejected, setPdfRejected] = useState(rejectedOnLoad);
   const [save, setSave] = useState<SaveState>(rejectedOnLoad ? { kind: "failed", error: data.pdfExport?.error ?? "Saving failed." } : { kind: "idle" });
   const [coverageReview, setCoverageReview] = useState<CoverageReview>({ kind: "idle" });
+  const autoStarted = useRef(false);
 
   async function findCoverageImprovements() {
     const cliId = readSavedCliId();
@@ -148,6 +151,12 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       setCoverageReview({ kind: "failed", error: error instanceof Error ? error.message : "Could not check coverage." });
     }
   }
+
+  useEffect(() => {
+    if (!autoMaximise || autoStarted.current) return;
+    autoStarted.current = true;
+    void findCoverageImprovements();
+  }, [autoMaximise]);
 
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const resolved = useMemo(() => resolveStudio(doc, edits), [doc, edits]);
@@ -419,10 +428,10 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
                     {suggestion.rationale && <p className="text-xs text-muted">Validation · {suggestion.rationale}</p>}
                   </div>
                 ))}
-              </> : <p className="mt-2 text-xs text-muted">The current master CV does not contain enough evidence to add more terms safely.</p>}
+              </> : <p className="mt-2 text-xs text-muted">The CV already uses the strongest available role matches.</p>}
               {coverageReview.remaining.length > 0 && (
                 <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
-                  Still needs evidence or confirmation: {coverageReview.remaining.join(", ")}.
+                  Terms still being reviewed: {coverageReview.remaining.join(", ")}.
                 </p>
               )}
               <button type="button" onClick={() => setCoverageReview({ kind: "idle" })} className="ms-2 mt-3 rounded-full border border-border px-3 py-1 text-xs">Dismiss</button>
