@@ -352,11 +352,80 @@ export function resolveStudio(doc, edits) {
   };
 }
 
-const STUDIO_TRIM_COUNTS = [6, 10, 14];
+const STUDIO_TRIM_COUNTS = [2, 4, 6];
+const MIN_ROLE_BULLETS = 3;
+
+const STUDIO_DENSITY_CSS = [
+  `
+  :root { --font-size: 10.5px; --page-margin: 0.5in; --job-break-inside: auto; }
+  body { line-height: 1.4; }
+  .page { padding-top: 0; }
+  .header { margin-bottom: 14px; }
+  .header h1 { font-size: 25px; margin-bottom: 4px; }
+  .header-title { font-size: 14px; margin-bottom: 5px; }
+  .header-gradient { margin-bottom: 7px; }
+  .section { margin-bottom: 12px; }
+  .section-title { margin-bottom: 7px; padding-bottom: 3px; }
+  .summary-text { line-height: 1.48; }
+  .competencies-grid { gap: 5px; }
+  .competency-tag { padding: 2px 7px; font-size: 9.5px; }
+  .job { margin-bottom: 9px; }
+  .job:last-child { break-inside: avoid; page-break-inside: avoid; }
+  .job-header { margin-bottom: 2px; }
+  .job-role { margin-bottom: 3px; }
+  .job ul { margin-top: 3px; }
+  .job li { font-size: 10.2px; line-height: 1.4; margin-bottom: 2px; }
+  .edu-item { margin-bottom: 5px; }
+  .cert-item > * { padding-bottom: 3px; }
+  .skills-grid { gap: 3px 10px; }
+  `,
+  `
+  :root { --font-size: 10px; --page-margin: 0.45in; --job-break-inside: auto; }
+  body { line-height: 1.34; }
+  .page { padding-top: 0; }
+  .header { margin-bottom: 10px; }
+  .header h1 { font-size: 23px; margin-bottom: 3px; }
+  .header-title { font-size: 13px; margin-bottom: 4px; }
+  .header-gradient { margin-bottom: 5px; }
+  .contact-row { font-size: 9.8px; line-height: 1.25; }
+  .section { margin-bottom: 9px; }
+  .section-title { font-size: 11px; margin-bottom: 5px; padding-bottom: 2px; }
+  .summary-text { line-height: 1.4; }
+  .competencies-grid { gap: 3px 5px; }
+  .competency-tag { padding: 1px 5px; font-size: 9.2px; }
+  .job { margin-bottom: 7px; }
+  .job:last-child { break-inside: avoid; page-break-inside: avoid; }
+  .job-header { margin-bottom: 1px; }
+  .job-company { font-size: 11.5px; }
+  .job-period { font-size: 9.7px; }
+  .job-role { margin-bottom: 2px; }
+  .job ul { margin-top: 2px; }
+  .job li { font-size: 9.7px; line-height: 1.32; margin-bottom: 1px; }
+  .edu-item { margin-bottom: 3px; }
+  .cert-item > * { padding-bottom: 2px; }
+  .cert-title, .skill-item, .skill-category { font-size: 9.7px; }
+  .skills-grid { gap: 2px 8px; }
+  `,
+];
+
+/**
+ * Add a print-only density override after the template styles. Studio uses it
+ * before removing evidence, so a full two-page CV keeps substantive bullets
+ * from every role. The source HTML and browser preview remain unchanged.
+ *
+ * @param {string} html
+ * @param {number} level 1-based
+ */
+export function compactStudioHtml(html, level) {
+  const css = STUDIO_DENSITY_CSS[Math.min(Math.max(level, 1), STUDIO_DENSITY_CSS.length) - 1];
+  const style = `<style data-cv-studio-density="${Math.min(Math.max(level, 1), STUDIO_DENSITY_CSS.length)}">@media print {${css}}</style>`;
+  return /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${style}\n</head>`) : `${style}\n${html}`;
+}
 
 /**
  * Hide lower-priority experience bullets when an edited CV exceeds its page
- * budget. Generated ATS bullets and the last visible bullet in every role stay.
+ * budget. Generated ATS bullets and at least three substantive bullets in every
+ * established role stay.
  * Each attempt starts from the user's edits and applies a progressively larger
  * trim, so a retry never accumulates duplicate removals.
  *
@@ -370,6 +439,7 @@ export function trimStudioEdits(doc, edits, attempt) {
   const hidden = new Set(edits.hidden);
   const view = resolveStudio(doc, edits).view;
   const remaining = new Map();
+  const floors = new Map();
   const candidates = [];
 
   for (const section of doc.sections) {
@@ -378,6 +448,7 @@ export function trimStudioEdits(doc, edits, attempt) {
       if (view.hidden.has(item.id)) return;
       const visible = item.bullets.filter((bullet) => !view.hidden.has(bullet.id));
       remaining.set(item.id, visible.length);
+      floors.set(item.id, Math.min(MIN_ROLE_BULLETS, visible.length));
       visible.forEach((bullet, bulletIndex) => {
         if (edits.use[bullet.id]?.kind === "custom") return;
         candidates.push({
@@ -395,7 +466,7 @@ export function trimStudioEdits(doc, edits, attempt) {
   const removed = [];
   for (const candidate of candidates) {
     if (removed.length >= target) break;
-    if ((remaining.get(candidate.item) ?? 0) <= 1) continue;
+    if ((remaining.get(candidate.item) ?? 0) <= (floors.get(candidate.item) ?? 0)) continue;
     hidden.add(candidate.id);
     remaining.set(candidate.item, (remaining.get(candidate.item) ?? 1) - 1);
     removed.push(candidate.id);

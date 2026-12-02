@@ -9,6 +9,7 @@ import * as cvMarkdown from "../../../lib/cv-markdown.mjs";
 import {
   alignBullets,
   buildStudioDoc,
+  compactStudioHtml,
   emptyEdits,
   parseEdits,
   applyRecordedEdit,
@@ -255,8 +256,18 @@ test("using the original wording, hiding, and restoring change the render and th
   assert.deepEqual(coverage, { present: ["MLOps", "Kafka", "on-call"], missing: ["Kubernetes", "Python"], pct: 60 });
 });
 
-test("page-budget trimming keeps generated ATS bullets and one bullet in every role", () => {
-  const { doc } = studio();
+test("page-budget trimming keeps generated ATS bullets and three bullets in every established role", () => {
+  const { doc: baseDoc } = studio();
+  const doc = {
+    ...baseDoc,
+    sections: baseDoc.sections.map((section) => section.kind !== "experience" ? section : {
+      ...section,
+      items: section.items.map((item, role) => ({
+        ...item,
+        bullets: [...item.bullets, ...Array.from({ length: role === 0 ? 2 : 4 }, (_, i) => ({ ...item.bullets[0], id: `${item.id}extra${i}` }))],
+      })),
+    }),
+  };
   const edits = studioReducer(emptyEdits("h1"), {
     type: "use",
     id: "s2i0b2",
@@ -267,8 +278,17 @@ test("page-budget trimming keeps generated ATS bullets and one bullet in every r
   assert.equal(trimmed.edits.hidden.includes("s2i0b2"), false);
   const view = resolveStudio(doc, trimmed.edits).view;
   for (const item of doc.sections.find((section) => section.kind === "experience").items) {
-    assert.ok(item.bullets.some((bullet) => !view.hidden.has(bullet.id)));
+    assert.ok(item.bullets.filter((bullet) => !view.hidden.has(bullet.id)).length >= 3);
   }
+});
+
+test("compact print density is appended after template styles without changing the source HTML", () => {
+  const compact = compactStudioHtml(HTML, 2);
+  assert.match(compact, /data-cv-studio-density="2"/);
+  assert.match(compact, /@media print/);
+  assert.match(compact, /--job-break-inside: auto/);
+  assert.ok(compact.indexOf("data-cv-studio-density") > compact.indexOf("\.page\{\}"));
+  assert.equal(HTML.includes("data-cv-studio-density"), false);
 });
 
 test("moving a bullet reorders it in the render", () => {

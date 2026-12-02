@@ -19,7 +19,7 @@ type Loaded = { ok: true; reportNum: string; company: string; file: string; tree
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
-  | { kind: "saving" }
+  | { kind: "saving"; label: string; percent: number }
   | { kind: "saved"; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } }
   | { kind: "outdated"; pdf: string }
   | { kind: "failed"; error: string };
@@ -266,7 +266,23 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
     const publishRejected = (rejected: boolean) => {
       if (ownsStatus(epoch, statusEpoch.current)) setPdfRejected(rejected);
     };
-    publishStatus({ kind: "saving" });
+    publishStatus({ kind: "saving", label: "Starting the CV rebuild", percent: 2 });
+    let finished = false;
+    const readProgress = async () => {
+      try {
+        const response = await fetch(`/api/cv-studio/${encodeURIComponent(n)}?progress=1`, { cache: "no-store" });
+        if (!response.ok || finished) return;
+        const progress = (await response.json()) as { active?: boolean; label?: string; percent?: number };
+        if (typeof progress.label === "string" && typeof progress.percent === "number") {
+          publishStatus({ kind: "saving", label: progress.label, percent: Math.max(0, Math.min(100, progress.percent)) });
+        }
+      } catch {
+        // The save request remains authoritative. A missed progress poll does
+        // not interrupt PDF generation.
+      }
+    };
+    void readProgress();
+    const progressTimer = window.setInterval(() => void readProgress(), 400);
     const serialized = JSON.stringify(sent);
     // Save for apply writes this payload before it renders. Undo can put the
     // screen back while the request is still out, and the page-exit flush has
@@ -276,6 +292,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       revRef.current += 1;
       const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
       const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; edits?: StudioEdits; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
+      finished = true;
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
       const published = body.edits ?? sent;
       const publishedJson = JSON.stringify(published);
@@ -306,12 +323,16 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
         publishStatus({ kind: "saved", pdf: body.pdf, indexed: body.indexed === true, warnings: body.warnings ?? [], verdict: body.verdict });
       }
     } catch {
+      finished = true;
       // The response never arrived. The server may already have stored this
       // payload. Send the screen even when it still matches that payload, so a
       // later undo is measured against the write that may have landed.
       putEdits(editsRef.current, true);
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
+    } finally {
+      finished = true;
+      window.clearInterval(progressTimer);
     }
   }, [putEdits, recordEdit, send]);
 
@@ -381,6 +402,18 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
           </button>
         </div>
       </header>
+
+      {save.kind === "saving" && (
+        <div className="mt-4 rounded-xl border border-brand/30 bg-brand-soft/50 px-4 py-3" role="status" aria-live="polite">
+          <div className="flex items-center justify-between gap-4 text-sm">
+            <span className="font-medium text-foreground">{save.label}</span>
+            <span className="font-mono text-xs text-muted">{save.percent}%</span>
+          </div>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted/20" role="progressbar" aria-label="CV rebuild progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={save.percent}>
+            <div className="h-full rounded-full bg-brand transition-[width] duration-300" style={{ width: `${save.percent}%` }} />
+          </div>
+        </div>
+      )}
 
       {data.stale && <Notice tone="warn">This CV was regenerated since your last visit, so earlier edits were cleared.</Notice>}
       {!data.hasBase && <Notice tone="warn">No cv.md found, so changes cannot be compared with your base CV.</Notice>}
