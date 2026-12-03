@@ -87,6 +87,9 @@ export async function POST(req: Request) {
     }
     const saved = context === null ? null : savedPosting(reevaluate);
     if (!saved) return Response.json({ error: "This role has no saved job description to score again. Paste the advert into the Job description box on Today." }, { status: 422 });
+    if (isTruncatedJd(saved.description)) {
+      return Response.json({ error: "The saved job description was cut short when it was archived, so it was not scored again. Paste the whole posting on Today. No AI run was started." }, { status: 422 });
+    }
     candidateContext = context ?? "";
     body.input = saved.url;
     body.jobDescription = saved.description;
@@ -99,7 +102,9 @@ export async function POST(req: Request) {
   const posting = kind === "evaluate" && !reevaluate && !isLocalInput(body.input) ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
   if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
   let input = posting?.url ?? body.input ?? "";
-  let jobDescription = posting?.description;
+  // A re-evaluate (and a local archive) skips the parser above, so keep the
+  // description the request already carries instead of dropping it with posting.
+  let jobDescription = posting?.description ?? (kind === "evaluate" && typeof body.jobDescription === "string" ? body.jobDescription : undefined);
   // Civil Service Jobs: the advert's stable link, and the pasted page's key
   // fields lifted into a header (core csj-advert.mjs). Other postings pass through.
   const csj = kind === "evaluate" ? await prepareCsjPosting(input, jobDescription, req.signal) : null;
@@ -348,7 +353,7 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    if (kind === "evaluate" && !jobDescription && !localJd) {
+    if (kind === "evaluate" && !jobDescription && !localJd && !isLocalInput(input)) {
       const capture = await runCoreCli("capture-jd", ["--find", input, "--browser-text"], { signal: req.signal });
       if (capture.code === 0 && capture.stdout.trim()) {
         const saved = parseEvaluationPosting(input, capture.stdout);

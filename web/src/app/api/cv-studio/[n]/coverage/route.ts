@@ -34,9 +34,14 @@ function archivedJobContext(n: string, keywords: string[]) {
 const EVALUATION_METHOD_TERMS = ["evaluation frameworks", "theories of change", "Magenta book guidance"];
 
 function humanizerInstructions() {
+  // modes/_custom.md is the candidate's own, untracked layer; in a split-layout
+  // install it sits beside their data. The checkout copy is the fallback for a
+  // single-root install, where the two paths are the same file.
+  const dataModes = path.join(careerOpsRoot(), "modes");
   const candidates = [
     path.join(os.homedir(), ".agents", "skills", "humanizer", "SKILL.md"),
     path.join(os.homedir(), ".codex", "skills", "humanizer", "SKILL.md"),
+    path.join(dataModes, "_custom.md"),
     path.join(resolveCodeRoot(process.cwd(), process.env), "modes", "_custom.md"),
   ];
   for (const file of candidates) {
