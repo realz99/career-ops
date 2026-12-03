@@ -94,7 +94,9 @@ export async function POST(req: Request) {
   // A local:jds/{file} input is an archive reference, not a URL: jd-local.mjs
   // owns its validation and reads it further down. Running the Today form's
   // URL/paste parser first would reject every saved paste before that read.
-  const posting = kind === "evaluate" && !isLocalInput(body.input) ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
+  // A re-evaluate reads the report's saved advert server-side, so the Today
+  // form's 60,000-character paste cap does not apply to it either.
+  const posting = kind === "evaluate" && !reevaluate && !isLocalInput(body.input) ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
   if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
   let input = posting?.url ?? body.input ?? "";
   let jobDescription = posting?.description;
@@ -107,6 +109,10 @@ export async function POST(req: Request) {
   }
   // Keep the posting before anything below can refuse or fail the run.
   const keeper = createPostingKeeper(runCoreCli);
+  // A re-evaluate works from the advert already archived with its report: the
+  // report is the durable copy, so never write a second jds/ capture or a
+  // "saved" note for it.
+  if (reevaluate) keeper.alreadyKept();
   let userRootOk = false;
   // Held until the worker and its report save finish, page or no page.
   let claim: { release: () => void } | null = null;
@@ -150,7 +156,7 @@ export async function POST(req: Request) {
     });
   }
   userRootOk = true;
-  if (kind === "evaluate" && jobDescription && !isLocalInput(input)) await keeper.keepText(input, jobDescription);
+  if (kind === "evaluate" && jobDescription && !isLocalInput(input) && !reevaluate) await keeper.keepText(input, jobDescription);
   const resolved = resolveCliOrFallback(requestedCliId);
   if (!resolved) {
     return new Response(JSON.stringify(cliUnavailableError(requestedCliId)), {

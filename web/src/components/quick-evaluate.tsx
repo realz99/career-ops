@@ -287,13 +287,13 @@ export function QuickEvaluate() {
         <summary className="cursor-pointer text-xs text-brand-text">Evaluation options · {sections.length === FULL_EVALUATION.length ? "full evaluation" : `${sections.length} optional sections`}</summary>
         <div className="mt-3"><EvaluationOptions sections={sections} onChange={setSections} /></div>
       </details>
-      {running && activeJob && (
+      {tab === "link" && running && activeJob && (
         <div className="mt-3 max-w-xl rounded-xl border border-border bg-surface/50 px-3 py-2.5">
           <JobProgress job={activeJob} />
           <p role="status" className="mt-1.5 text-xs text-muted">{activeJob.steps.at(-1)?.label || "Starting evaluation…"}</p>
         </div>
       )}
-      {!running && (
+      {tab === "link" && !running && (
         <p role="status" className="mt-1 text-xs text-muted">
           {activeJob && activeJob.status !== "done" ? activeJob.steps.at(-1)?.label || hint : hint}
           {hintLink && hint && (
