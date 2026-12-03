@@ -173,12 +173,20 @@ export function QuickEvaluate() {
     }
   }
 
+  // Each tab owns its own form/status. Clear the Link flow's hint when leaving
+  // it, so its validation error cannot outlive the panel and sit beside the
+  // Paste form's unrelated status.
+  function selectTab(next: AddJobTab) {
+    setTab(next);
+    if (hint) say("");
+  }
+
   // WAI-ARIA tabs: one tab stop, arrows (and Home/End) move and select.
   function onTabKey(e: React.KeyboardEvent<HTMLButtonElement>) {
     const next = tabForKey(tab, e.key);
     if (!next) return;
     e.preventDefault();
-    setTab(next);
+    selectTab(next);
     tabRefs.current[next]?.focus();
   }
 
@@ -197,7 +205,7 @@ export function QuickEvaluate() {
             aria-selected={tab === t}
             aria-controls={`${tabsId}-panel-${t}`}
             tabIndex={tab === t ? 0 : -1}
-            onClick={() => setTab(t)}
+            onClick={() => selectTab(t)}
             onKeyDown={onTabKey}
             className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${tab === t ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"}`}
           >

@@ -91,7 +91,10 @@ export async function POST(req: Request) {
     body.input = saved.url;
     body.jobDescription = saved.description;
   }
-  const posting = kind === "evaluate" ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
+  // A local:jds/{file} input is an archive reference, not a URL: jd-local.mjs
+  // owns its validation and reads it further down. Running the Today form's
+  // URL/paste parser first would reject every saved paste before that read.
+  const posting = kind === "evaluate" && !isLocalInput(body.input) ? parseEvaluationPosting(body.input, body.jobDescription) : undefined;
   if (posting && !posting.ok) return Response.json({ error: posting.error }, { status: 400 });
   let input = posting?.url ?? body.input ?? "";
   let jobDescription = posting?.description;
@@ -118,7 +121,8 @@ export async function POST(req: Request) {
     }
     // Refused before a worker started: keep at least the link, and say so.
     if (kind !== "evaluate" || res.ok || !userRootOk) return res;
-    if (!keeper.kept && input) await keeper.keepLink(input);
+    // A local:jds/… reference is already an archive, not a URL to keep.
+    if (!keeper.kept && input && !isLocalInput(input)) await keeper.keepLink(input);
     if (!keeper.note || res.status === 499) return res;
     const refusal = await res.json().catch(() => null);
     if (!refusal || typeof refusal.error !== "string") return Response.json({ error: keeper.note }, { status: res.status });
@@ -146,7 +150,7 @@ export async function POST(req: Request) {
     });
   }
   userRootOk = true;
-  if (kind === "evaluate" && jobDescription) await keeper.keepText(input, jobDescription);
+  if (kind === "evaluate" && jobDescription && !isLocalInput(input)) await keeper.keepText(input, jobDescription);
   const resolved = resolveCliOrFallback(requestedCliId);
   if (!resolved) {
     return new Response(JSON.stringify(cliUnavailableError(requestedCliId)), {
@@ -249,6 +253,9 @@ export async function POST(req: Request) {
   if (localJd && isTruncatedJd(localJd.text)) {
     return Response.json({ error: "This job description says it was cut short (it contains \"[Job description truncated here:\"), so it was not scored. Paste the whole posting and try again. No AI run was started." }, { status: 422 });
   }
+  // The archive already holds the posting. Mark it kept so a later refusal does
+  // not try to save the local:jds/… reference as a URL and report a save failure.
+  if (localJd) keeper.alreadyKept();
 
   const today = localISODate();
 
