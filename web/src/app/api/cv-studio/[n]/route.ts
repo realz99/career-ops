@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { readJsonObject } from "@/lib/json-body";
-import { keywordsInText, loadStudio, missingDataFolderMessage, recordPdfExport, renderEditedPdf, restoreIndexedFullPdf, saveEdits } from "@/lib/cv-studio/server";
+import { keywordsInText, loadStudio, missingDataFolderMessage, recordPdfExport, renderEditedPdf, restoreIndexedFullPdf, saveEdits, type StudioRenderProgress } from "@/lib/cv-studio/server";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
 import { parseEdits } from "@/lib/cv-studio/studio.mjs";
 import { createPutOrder } from "@/lib/cv-studio/put-order.mjs";
@@ -14,11 +14,20 @@ const NOT_FOUND = { "no-report": 404, "no-tailored-cv": 404, "unreadable-layout"
 
 const saving = new Set<string>();
 const putOrder = createPutOrder();
+const saveProgress = new Map<string, StudioRenderProgress & { active: boolean }>();
 
-export async function GET(_req: Request, { params }: RouteContext) {
+function publishProgress(n: string, progress: StudioRenderProgress, active = true) {
+  saveProgress.set(n, { ...progress, active });
+}
+
+export async function GET(req: Request, { params }: RouteContext) {
+  const n = (await params).n;
+  if (new URL(req.url).searchParams.get("progress") === "1") {
+    return NextResponse.json(saveProgress.get(n) ?? { active: false, stage: "idle", label: "Ready", percent: 0 });
+  }
   const missing = missingDataFolderMessage();
   if (missing) return NextResponse.json({ error: missing }, { status: 400 });
-  const load = await loadStudio((await params).n);
+  const load = await loadStudio(n);
   if (!load.ok) return NextResponse.json({ error: load.reason }, { status: NOT_FOUND[load.reason] });
   return NextResponse.json(load);
 }
@@ -76,21 +85,31 @@ export async function POST(req: Request, { params }: RouteContext) {
   if (parsed.stale) return NextResponse.json({ error: "stale" }, { status: 409 });
   if (saving.has(load.reportNum)) return NextResponse.json({ error: "busy" }, { status: 409 });
   saving.add(load.reportNum);
+  publishProgress(n, { stage: "queued", label: "Starting the CV rebuild", percent: 2 });
   const token = acquireTrackerWrite();
   try {
     // Same order as PUT. An older Save for apply must not land after the page-exit write.
-    if (!putOrder.accept(load.reportNum, body.tab, body.rev)) return NextResponse.json({ ok: true, superseded: true });
+    if (!putOrder.accept(load.reportNum, body.tab, body.rev)) {
+      publishProgress(n, { stage: "superseded", label: "A newer CV save is already in progress", percent: 100 }, false);
+      return NextResponse.json({ ok: true, superseded: true });
+    }
     saveEdits(load.reportNum, parsed.edits);
-    const result = await renderEditedPdf(load, parsed.edits);
+    const result = await renderEditedPdf(load, parsed.edits, { onProgress: (progress) => publishProgress(n, progress) });
     if (result.ok) {
       recordPdfExport(load.reportNum, null);
+      publishProgress(n, { stage: "complete", label: "CV ready for your application", percent: 100 }, false);
       return NextResponse.json(result);
     }
     const error = result.error.slice(0, 600);
     recordPdfExport(load.reportNum, { ok: false, error });
+    publishProgress(n, { stage: "failed", label: "The CV could not be saved", percent: 100 }, false);
     return NextResponse.json({ error }, { status: 422 });
+  } catch (error) {
+    publishProgress(n, { stage: "failed", label: "The CV rebuild stopped unexpectedly", percent: 100 }, false);
+    throw error;
   } finally {
     saving.delete(load.reportNum);
     releaseTrackerWrite(token);
+    setTimeout(() => saveProgress.delete(n), 5_000);
   }
 }

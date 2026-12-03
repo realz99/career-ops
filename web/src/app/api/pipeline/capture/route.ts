@@ -1,5 +1,5 @@
 import { capturePosting } from "@/lib/core/capture";
-import { MAX_CAPTURE_TEXT_BYTES, parseCaptureRequest } from "@/lib/core/capture-request.mjs";
+import { MAX_CAPTURE_TEXT_BYTES, parseCaptureRequest, readableCaptureError } from "@/lib/core/capture-request.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -23,6 +23,8 @@ export async function POST(req: Request) {
   if ("error" in parsed) return Response.json({ ok: false, error: parsed.error }, { status: 400 });
 
   const result = await capturePosting(parsed.input);
-  if (!result.ok) return Response.json(result, { status: result.invalid ? 400 : 500 });
+  // A refused URL is answered in plain words, not with the core's own
+  // "url must be a valid absolute http(s) URL …" sentence.
+  if (!result.ok) return Response.json({ ...result, error: readableCaptureError(result.error) }, { status: result.invalid ? 400 : 500 });
   return Response.json(result);
 }

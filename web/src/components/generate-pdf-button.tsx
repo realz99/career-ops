@@ -28,7 +28,7 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
     return () => window.removeEventListener("co-job-done", onDone);
   }, [n, router]);
   const jobQuery = listQuery ? `?${listQuery}` : "";
-  const studioHref = `/pipeline/${encodeURIComponent(n)}/cv-studio${jobQuery}`;
+  const studioHref = `/pipeline/${encodeURIComponent(n)}/cv-studio${jobQuery ? `${jobQuery}&` : "?"}auto=maximise`;
   const viewHref = `/api/cv-pdf?n=${encodeURIComponent(n)}&company=${encodeURIComponent(company)}`;
   const job = useMemo(
     () => jobs.filter((j) => j.kind === "pdf" && j.input === n).sort((a, b) => b.startedAt - a.startedAt)[0],
@@ -62,7 +62,7 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
           href={studioHref}
           className="inline-flex items-center justify-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-3 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand-soft/70 max-sm:min-h-[44px]"
         >
-          <SlidersHorizontal className="size-3.5" /> Review and customize
+          <SlidersHorizontal className="size-3.5" /> Rebuild CV and rescore
         </Link>
         <button
           onClick={generate}

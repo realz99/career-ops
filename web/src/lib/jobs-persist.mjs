@@ -55,6 +55,8 @@ export function restoreStoredJobs(stored, now) {
     return {
       ...job,
       status: "error",
+      updatedAt: now,
+      endedAt: now,
       steps: [...steps, { kind: "status", label: "Interrupted (page reloaded)", ts: now }],
     };
   });

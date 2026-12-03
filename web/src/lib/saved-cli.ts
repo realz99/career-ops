@@ -1,4 +1,4 @@
-import { keepIfInstalled, pickSoleInstalled } from "./cli-pick.mjs";
+import { pickForSaved } from "./cli-pick.mjs";
 import { CONFIG_KEY, writeConfig } from "./config-events.mjs";
 
 export { CONFIG_KEY } from "./config-events.mjs";
@@ -32,10 +32,15 @@ export { pickDefaultInstalled, pickSoleInstalled } from "./cli-pick.mjs";
 // and either throw or silently pick a CLI with no real id. One malformed
 // entry invalidates the whole response — we don't know what else is wrong
 // with it, so fall through to the same "can't check" path as a network error.
-function isCliEntry(c: unknown): c is { id: string; installed?: boolean } {
+function isCliEntry(c: unknown): c is { id: string; installed?: boolean; enabled?: boolean } {
   if (typeof c !== "object" || c === null) return false;
-  const { id, installed } = c as { id?: unknown; installed?: unknown };
-  return typeof id === "string" && id !== "" && (installed === undefined || typeof installed === "boolean");
+  const { id, installed, enabled } = c as { id?: unknown; installed?: unknown; enabled?: unknown };
+  return (
+    typeof id === "string" &&
+    id !== "" &&
+    (installed === undefined || typeof installed === "boolean") &&
+    (enabled === undefined || typeof enabled === "boolean")
+  );
 }
 
 /**
@@ -48,27 +53,34 @@ function isCliEntry(c: unknown): c is { id: string; installed?: boolean } {
  * `resolveCli()` on the server returns null for it, so every run fails with
  * `CLI '<id>' not found` until Config is reopened (#4012).
  *
- * `onStale` fires when a saved id is dropped for not being installed, with the
- * id that replaced it (or null). The replacement is persisted, so the old value
- * is otherwise gone without a trace — and a transient `installed: false` (a
- * reinstall in flight, a PATH not yet refreshed) is enough to trigger it.
+ * `onStale` fires when a saved id is dropped, with the id that replaced it (or
+ * null) and why. A not-installed replacement is persisted (the old value is
+ * otherwise gone without a trace — and a transient `installed: false`, a
+ * reinstall in flight or a PATH not yet refreshed, is enough to trigger it).
+ * A switched-off engine is not persisted over: its switch is the user's own
+ * setting and turning it back on must restore their saved choice.
  */
 // /api/clis is a synchronous PATH scan — no subprocesses — so this is slack,
 // not an estimate.
 const CLIS_TIMEOUT_MS = 5000;
 
+export type CliPickReason = "not-installed" | "switched-off";
+
 export async function resolveCliId(
-  onStale?: (stale: string, replacement: string | null) => void,
+  onStale?: (stale: string, replacement: string | null, reason: CliPickReason) => void,
 ): Promise<string | null> {
   const saved = readSavedCliId();
-  let clis: { id: string; installed?: boolean }[] | undefined;
+  let clis: { id: string; installed?: boolean; enabled?: boolean }[] | undefined;
   let remembered: string | null = null;
   try {
     // Bounded: every job start awaits this, so a stalled request would leave
     // the job at "Starting…" instead of reaching the saved-id fallback below.
     const r = await fetch("/api/clis", { signal: AbortSignal.timeout(CLIS_TIMEOUT_MS) });
     if (r.ok) {
-      const d = (await r.json()) as { clis?: { id: string; installed?: boolean }[]; remembered?: unknown };
+      const d = (await r.json()) as {
+        clis?: { id: string; installed?: boolean; enabled?: boolean }[];
+        remembered?: unknown;
+      };
       clis = d.clis;
       if (typeof d.remembered === "string") remembered = d.remembered;
     }
@@ -80,11 +92,23 @@ export async function resolveCliId(
     // saved id rather than stranding a working setup on a transient failure.
     return saved;
   }
-  if (keepIfInstalled(saved, clis)) return saved;
-  const fallback = keepIfInstalled(remembered, clis) || pickSoleInstalled(clis);
+  const pick = pickForSaved(saved, clis, remembered);
+
+  // Nothing saved yet: seed the same choice Config renders, so a run begun
+  // before Config was ever opened does not stop on "No CLI configured" while
+  // engines are switched on.
+  //
   // The lookup awaited /api/clis: a Config save made meanwhile is newer than
   // this pick, so it is kept rather than overwritten.
-  if (fallback && readSavedCliId() === saved) persistCliId(fallback);
-  if (saved) onStale?.(saved, fallback);
-  return fallback;
+  if (!pick.stale) {
+    if (!saved && pick.id && readSavedCliId() === saved) persistCliId(pick.id);
+    return pick.id;
+  }
+
+  // A switched-off engine is NOT stale: the engine is still there and one click
+  // in Config brings it back, so the saved id is left alone and switching it
+  // back on restores the user's choice. A missing engine is persisted over.
+  if (pick.stale === "not-installed" && pick.id && readSavedCliId() === saved) persistCliId(pick.id);
+  if (saved) onStale?.(saved, pick.id, pick.stale);
+  return pick.id;
 }

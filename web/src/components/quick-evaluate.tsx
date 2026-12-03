@@ -126,11 +126,16 @@ export function QuickEvaluate() {
         say((data && !data.ok && data.error) || "Could not add it to the pipeline.");
         return;
       }
+      // A duplicate wrote nothing, so it must clear nothing: the pasted
+      // advert is still there to be evaluated or pasted over.
+      if (data.duplicate) {
+        say("Already in your pipeline — nothing changed.", true);
+        return;
+      }
       setUrl("");
       setDescription("");
       setCaptureTitle(null);
-      if (data.duplicate) say("Already in your pipeline — nothing changed.", true);
-      else say(`Added to pipeline — not evaluated${data.hasText ? ", job description saved" : ""}.`, true);
+      say(`Added to pipeline — not evaluated${data.hasText ? ", job description saved" : ""}.`, true);
     } catch {
       say("Could not reach career-ops to add it to the pipeline.");
     } finally {

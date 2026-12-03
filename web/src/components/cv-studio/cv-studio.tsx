@@ -19,7 +19,7 @@ type Loaded = { ok: true; reportNum: string; company: string; file: string; tree
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
-  | { kind: "saving" }
+  | { kind: "saving"; label: string; percent: number }
   | { kind: "saved"; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } }
   | { kind: "outdated"; pdf: string }
   | { kind: "failed"; error: string };
@@ -41,7 +41,9 @@ const KEEPALIVE_BYTES = 60_000;
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
 export function CvStudio({ n }: { n: string }) {
-  const listQuery = pipelineQuery(useSearchParams().toString());
+  const searchParams = useSearchParams();
+  const listQuery = pipelineQuery(searchParams.toString());
+  const autoMaximise = searchParams.get("auto") === "maximise";
   const reportHref = `/pipeline/${encodeURIComponent(n)}${listQuery ? `?${listQuery}` : ""}`;
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   useEffect(() => {
@@ -67,12 +69,12 @@ export function CvStudio({ n }: { n: string }) {
           <p className="mt-2 text-sm text-muted">{REASONS[load.reason]?.body ?? "Reload the page to try again."}</p>
         </div>
       )}
-      {load.kind === "ready" && <Studio n={n} data={load.data} />}
+      {load.kind === "ready" && <Studio n={n} data={load.data} autoMaximise={autoMaximise} />}
     </div>
   );
 }
 
-function Studio({ n, data }: { n: string; data: Loaded }) {
+function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximise: boolean }) {
   const { doc, tree } = data;
   const [edits, dispatchEdit] = useReducer((e: StudioEdits, a: StudioAction) => studioReducer(e, a, doc), data.edits);
   const history = useRef<StudioEdits[]>([]);
@@ -106,6 +108,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
   const [pdfRejected, setPdfRejected] = useState(rejectedOnLoad);
   const [save, setSave] = useState<SaveState>(rejectedOnLoad ? { kind: "failed", error: data.pdfExport?.error ?? "Saving failed." } : { kind: "idle" });
   const [coverageReview, setCoverageReview] = useState<CoverageReview>({ kind: "idle" });
+  const autoStarted = useRef(false);
 
   async function findCoverageImprovements() {
     const cliId = readSavedCliId();
@@ -148,6 +151,12 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       setCoverageReview({ kind: "failed", error: error instanceof Error ? error.message : "Could not check coverage." });
     }
   }
+
+  useEffect(() => {
+    if (!autoMaximise || autoStarted.current) return;
+    autoStarted.current = true;
+    void findCoverageImprovements();
+  }, [autoMaximise]);
 
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const resolved = useMemo(() => resolveStudio(doc, edits), [doc, edits]);
@@ -257,7 +266,23 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
     const publishRejected = (rejected: boolean) => {
       if (ownsStatus(epoch, statusEpoch.current)) setPdfRejected(rejected);
     };
-    publishStatus({ kind: "saving" });
+    publishStatus({ kind: "saving", label: "Starting the CV rebuild", percent: 2 });
+    let finished = false;
+    const readProgress = async () => {
+      try {
+        const response = await fetch(`/api/cv-studio/${encodeURIComponent(n)}?progress=1`, { cache: "no-store" });
+        if (!response.ok || finished) return;
+        const progress = (await response.json()) as { active?: boolean; label?: string; percent?: number };
+        if (typeof progress.label === "string" && typeof progress.percent === "number") {
+          publishStatus({ kind: "saving", label: progress.label, percent: Math.max(0, Math.min(100, progress.percent)) });
+        }
+      } catch {
+        // The save request remains authoritative. A missed progress poll does
+        // not interrupt PDF generation.
+      }
+    };
+    void readProgress();
+    const progressTimer = window.setInterval(() => void readProgress(), 400);
     const serialized = JSON.stringify(sent);
     // Save for apply writes this payload before it renders. Undo can put the
     // screen back while the request is still out, and the page-exit flush has
@@ -266,17 +291,23 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
     try {
       revRef.current += 1;
       const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
-      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
+      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; edits?: StudioEdits; verdict?: { score: string; decision: string }; error?: string; superseded?: boolean };
+      finished = true;
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
+      const published = body.edits ?? sent;
+      const publishedJson = JSON.stringify(published);
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
+      if (body.edits && publishedJson !== serialized && latestEdits.current === sent) {
+        recordEdit({ type: "replace", edits: published });
+      }
       if (wrote) {
-        savedJsonRef.current = serialized;
+        savedJsonRef.current = publishedJson;
         autosaveUncertainRef.current = false;
         setAutosaveError(null);
       }
-      if (shouldPutAfterPost(wrote, serialized, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
+      if (shouldPutAfterPost(wrote, publishedJson, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
       if (body.superseded) {
         publishStatus({ kind: "failed", error: "A newer edit was saved while this one was sending. Save again to export the latest." });
         return;
@@ -284,7 +315,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       if (!r.ok || !body.pdf) {
         publishRejected(true);
         publishStatus({ kind: "failed", error: SAVE_ERRORS[body.error ?? ""] ?? body.error ?? "Saving failed." });
-      } else if (latestEdits.current !== sent) {
+      } else if (latestEdits.current !== published) {
         publishRejected(false);
         publishStatus({ kind: "outdated", pdf: body.pdf });
       } else {
@@ -292,14 +323,18 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
         publishStatus({ kind: "saved", pdf: body.pdf, indexed: body.indexed === true, warnings: body.warnings ?? [], verdict: body.verdict });
       }
     } catch {
+      finished = true;
       // The response never arrived. The server may already have stored this
       // payload. Send the screen even when it still matches that payload, so a
       // later undo is measured against the write that may have landed.
       putEdits(editsRef.current, true);
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
+    } finally {
+      finished = true;
+      window.clearInterval(progressTimer);
     }
-  }, [putEdits, send]);
+  }, [putEdits, recordEdit, send]);
 
   useEffect(() => {
     const undoShortcut = (event: KeyboardEvent) => {
@@ -368,6 +403,18 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
         </div>
       </header>
 
+      {save.kind === "saving" && (
+        <div className="mt-4 rounded-xl border border-brand/30 bg-brand-soft/50 px-4 py-3" role="status" aria-live="polite">
+          <div className="flex items-center justify-between gap-4 text-sm">
+            <span className="font-medium text-foreground">{save.label}</span>
+            <span className="font-mono text-xs text-muted">{save.percent}%</span>
+          </div>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted/20" role="progressbar" aria-label="CV rebuild progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={save.percent}>
+            <div className="h-full rounded-full bg-brand transition-[width] duration-300" style={{ width: `${save.percent}%` }} />
+          </div>
+        </div>
+      )}
+
       {data.stale && <Notice tone="warn">This CV was regenerated since your last visit, so earlier edits were cleared.</Notice>}
       {!data.hasBase && <Notice tone="warn">No cv.md found, so changes cannot be compared with your base CV.</Notice>}
       {save.kind === "saved" && (
@@ -419,10 +466,10 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
                     {suggestion.rationale && <p className="text-xs text-muted">Validation · {suggestion.rationale}</p>}
                   </div>
                 ))}
-              </> : <p className="mt-2 text-xs text-muted">The current master CV does not contain enough evidence to add more terms safely.</p>}
+              </> : <p className="mt-2 text-xs text-muted">The CV already uses the strongest available role matches.</p>}
               {coverageReview.remaining.length > 0 && (
                 <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
-                  Still needs evidence or confirmation: {coverageReview.remaining.join(", ")}.
+                  Terms still being reviewed: {coverageReview.remaining.join(", ")}.
                 </p>
               )}
               <button type="button" onClick={() => setCoverageReview({ kind: "idle" })} className="ms-2 mt-3 rounded-full border border-border px-3 py-1 text-xs">Dismiss</button>

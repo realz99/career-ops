@@ -23,9 +23,13 @@ type Cli = {
   url: string;
   installed: boolean;
   path: string | null;
+  /** The on/off switch. Absent in a response from an older server → on. */
+  enabled?: boolean;
 };
 
 type Mode = "cli" | "key" | "manual";
+
+const TOGGLE_FAILED = "Could not change that switch.";
 
 const PROVIDERS = [
   { id: "anthropic", label: "Anthropic (Claude)" },
@@ -39,6 +43,8 @@ export function ConfigForm() {
   const [mode, setMode] = useState<Mode>("cli");
   const [clis, setClis] = useState<Cli[] | null>(null);
   const [cliId, setCliId] = useState<string>("");
+  const [togglingCli, setTogglingCli] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const [provider, setProvider] = useState("anthropic");
   const [apiKey, setApiKey] = useState("");
   const [logos, setLogos] = useState(true);
@@ -90,6 +96,47 @@ export function ConfigForm() {
     if (clis && cliId && !readSavedCliId()) persistCliId(cliId);
   }, [clis, cliId]);
 
+  // Flip one engine's switch. The server is the source of truth: it returns the
+  // refreshed list, so the row renders what was stored rather than what the
+  // click hoped for. Disabling the selected engine moves the selection to the
+  // next usable one and persists it — a selected-but-off engine would look
+  // configured while every run refused it.
+  async function handleToggleCli(c: Cli, enabled: boolean) {
+    if (togglingCli) return;
+    setToggleError(null);
+    setTogglingCli(c.id);
+    try {
+      const res = await fetch("/api/clis", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: c.id, enabled }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { clis?: Cli[]; remembered?: unknown; error?: unknown }
+        | null;
+      if (!res.ok) {
+        throw new Error(typeof data?.error === "string" ? data.error : TOGGLE_FAILED);
+      }
+      if (!Array.isArray(data?.clis)) throw new Error("Could not read the engine list back.");
+      setClis(data.clis);
+      if (!enabled && cliId === c.id) {
+        // Prefer the remembered engine (CAREER_OPS_CLI) over list order: the
+        // fallback must not quietly move a Chat On Steroids setup onto whichever
+        // engine happens to be installed first.
+        const remembered = typeof data.remembered === "string" ? data.remembered : null;
+        const fallback = pickDefaultInstalled(data.clis, remembered) ?? "";
+        if (fallback) {
+          setCliId(fallback);
+          persistCliId(fallback);
+        }
+      }
+    } catch (e) {
+      setToggleError(e instanceof Error ? e.message : TOGGLE_FAILED);
+    } finally {
+      setTogglingCli(null);
+    }
+  }
+
   function save() {
     // The API key is deliberately NOT persisted: nothing reads it yet (the
     // key/manual panel is unwired) and a secret must never sit in clear-text
@@ -128,7 +175,7 @@ export function ConfigForm() {
             <p className="mb-1 text-sm text-muted">
               career-ops uses an AI tool you already have — signed in, your own usage, nothing to paste.
             </p>
-            <p className="mb-3 text-xs text-faint">Works with Claude Code, Codex, OpenCode and more — free ones work great.</p>
+            <p className="mb-3 text-xs text-faint">Works with OpenCode, Gemini CLI, Chat On Steroids and more — free ones work great. Switch an engine off to keep it out of runs in this dashboard; Claude Code and Codex start off.</p>
             {clis === null ? (
               <div className="flex items-center gap-2 text-sm text-muted">
                 <Loader2 className="size-4 animate-spin" /> Checking what&apos;s on your computer…
@@ -144,43 +191,90 @@ export function ConfigForm() {
               <div className="space-y-2">
                 {clis.map((c) => {
                   const selected = c.id === cliId;
+                  const enabled = c.enabled !== false;
                   const rowClassName = cn(
-                    "flex items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
+                    "flex items-center gap-2 rounded-xl border px-4 py-3 text-sm transition-colors",
                     selected
                       ? "border-brand/50 bg-brand-soft"
-                      : c.installed
+                      : c.installed && enabled
                         ? "border-border bg-surface/50"
                         : "border-border/60 bg-surface/20",
+                  );
+                  // role="switch": the row's other control selects the engine,
+                  // this one decides whether it may run at all. An engine that
+                  // is not installed cannot be switched on (the row offers
+                  // Install instead), so its knob stays off and disabled rather
+                  // than claiming availability a run would not get.
+                  const toggle = (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={c.installed && enabled}
+                      aria-label={`${c.name} engine`}
+                      title={
+                        !c.installed
+                          ? `Install ${c.name} to use it.`
+                          : enabled
+                            ? "On — career-ops may run on it. Click to switch off."
+                            : "Off — kept out of runs. Click to switch on."
+                      }
+                      disabled={!c.installed || togglingCli === c.id}
+                      onClick={() => handleToggleCli(c, !enabled)}
+                      className={cn(
+                        "relative ml-1 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
+                        "before:absolute before:-inset-x-1.5 before:-inset-y-3 before:content-['']",
+                        c.installed && enabled ? "border-brand/60 bg-brand/80" : "border-border bg-surface",
+                        c.installed ? "cursor-pointer" : "cursor-not-allowed opacity-60",
+                        togglingCli === c.id && "cursor-wait opacity-50",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "pointer-events-none block size-3.5 rounded-full transition-transform",
+                          c.installed && enabled
+                            ? "translate-x-[18px] bg-white shadow-sm"
+                            : "translate-x-[3px] bg-muted/70",
+                        )}
+                      />
+                    </button>
                   );
 
                   if (c.installed) {
                     return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setCliId(c.id)}
-                        aria-pressed={selected}
-                        className={cn(rowClassName, "w-full cursor-pointer text-left")}
-                      >
-                        <Check className="size-4 shrink-0 text-emerald-400" />
-                        <span className="flex min-w-0 flex-1 items-center gap-2">
-                          <span className={cn("font-medium", selected ? "text-foreground" : "")}>
-                            {c.name}
+                      <div key={c.id} className={rowClassName}>
+                        <button
+                          type="button"
+                          onClick={() => setCliId(c.id)}
+                          disabled={!enabled}
+                          aria-pressed={selected}
+                          className={cn(
+                            "flex min-w-0 flex-1 items-center gap-3 text-left",
+                            enabled ? "cursor-pointer" : "cursor-not-allowed",
+                          )}
+                        >
+                          <Check className={cn("size-4 shrink-0", enabled ? "text-emerald-400" : "text-faint")} />
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
+                            <span
+                              className={cn(
+                                "font-medium",
+                                selected ? "text-foreground" : enabled ? "" : "text-muted",
+                              )}
+                            >
+                              {c.name}
+                            </span>
+                            <span className="font-mono text-xs text-faint">{c.run}</span>
                           </span>
-                          <span className="font-mono text-xs text-faint">{c.run}</span>
-                        </span>
-                        <span className="hidden max-w-[40%] shrink-0 truncate text-xs text-faint sm:block">
-                          {c.path}
-                        </span>
-                      </button>
+                          <span className="hidden max-w-[40%] shrink-0 truncate text-xs text-faint sm:block">
+                            {c.path}
+                          </span>
+                        </button>
+                        {toggle}
+                      </div>
                     );
                   }
 
                   return (
-                    <div
-                      key={c.id}
-                      className={rowClassName}
-                    >
+                    <div key={c.id} className={rowClassName}>
                       <CircleDashed className="size-4 shrink-0 text-faint" />
                       <button
                         type="button"
@@ -200,17 +294,28 @@ export function ConfigForm() {
                       >
                         Install <ExternalLink className="size-3" />
                       </a>
+                      {toggle}
                     </div>
                   );
                 })}
+                {toggleError && (
+                  <p role="alert" className="text-xs text-red-700 dark:text-red-400">
+                    {toggleError}
+                  </p>
+                )}
+                {installed.length > 0 && installed.every((c) => c.enabled === false) && (
+                  <p className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-xs text-muted">
+                    Every installed engine is switched off — career-ops needs one on. Flip a switch above to
+                    start running.
+                  </p>
+                )}
                 {installed.length === 0 && (
                   <p className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-xs text-muted">
-                    No supported CLI found on your PATH. Install one (e.g. Claude Code, Gemini CLI, OpenCode) to get started.
+                    No supported CLI found on your PATH. Install one (e.g. OpenCode, Gemini CLI, Qwen CLI) to get started.
                   </p>
                 )}
                 <p className="mt-2 text-[11px] leading-relaxed text-faint">
-                  Best on <span className="text-muted">Claude Code</span> (live progress, the agentic apply + AI search,
-                  reliable evaluation persistence). Other CLIs work for the core flows with reduced features.
+                  Other CLIs work for the core flows with reduced features.
                 </p>
                 {cliId && <ModelPicker key={cliId} cliId={cliId} cliName={clis.find((c) => c.id === cliId)?.name ?? cliId} />}
               </div>

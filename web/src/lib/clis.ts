@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { codexStreamArgs, isFatalClaudeStderr, isFatalCodexStderr, parseClaudeEvent, parseCodexEvent, parseGrokEvent } from "./run-cli-support.mjs";
-import { installedCliIds, pickUsableCli } from "./cli-pick.mjs";
+import { installedCliIds, pickDefaultInstalled, pickUsableCli } from "./cli-pick.mjs";
 import { careerOpsRoot } from "./career-ops";
 import { readRememberedCli } from "./remembered-cli.mjs";
+import { LAST_ENGINE_ERROR, decideToggle, isCliEnabled, readDisabledClis, setCliEnabled } from "./cli-toggles.mjs";
 
 // Server-only (node imports). The agnostic runtimes career-ops can delegate to
 // in headless mode (AGENTS.md). Install URLs from career-ops-docs.
@@ -60,6 +61,9 @@ export type CliSpec = {
  * lives in a comment is a rule the next contributor may never read.
  */
 export const KNOWN: CliSpec[] = [
+  // Claude and Codex are listed on every install but default to OFF in the
+  // toggle store (cli-toggles.mjs): they are the two engines people tend to
+  // have signed in for other work, not necessarily for career-ops.
   { id: "claude", name: "Claude Code", bin: "claude", run: "claude -p", url: "https://claude.ai/code", args: (p) => ["-p", p], parseEvent: parseClaudeEvent, stderrIsFatal: isFatalClaudeStderr },
   { id: "codex", name: "Codex", bin: "codex", run: "codex exec", url: "https://github.com/openai/codex", args: (p) => ["exec", p], streamArgs: codexStreamArgs, parseEvent: parseCodexEvent, stderrIsFatal: isFatalCodexStderr },
   { id: "gemini", name: "Gemini CLI", bin: "gemini", run: "gemini -p", url: "https://github.com/google-gemini/gemini-cli", args: (p) => ["-p", p] },
@@ -75,6 +79,11 @@ export const KNOWN: CliSpec[] = [
   { id: "grok", name: "Grok Build CLI", bin: "grok", run: "grok -p", url: "https://docs.x.ai/build/overview", args: (p) => ["-p", p], streamArgs: (p) => ["-p", p, "--output-format", "streaming-json"], parseEvent: parseGrokEvent },
   { id: "hermes", name: "Hermes Agent", bin: "hermes", run: "hermes chat", url: "https://github.com/NousResearch/hermes-agent", args: (p) => ["chat", "-q", p, "--oneshot", "-Q", "--no-restore-cwd"] },
   { id: "omp", name: "Oh My Pi", bin: "omp", run: "omp -p", url: "https://github.com/can1357/oh-my-pi", args: (p) => ["-p", p] },
+  // Chat On Steroids is an Electron app rather than a CLI, so `cos` is a small
+  // wrapper over its Local control API: it starts one chat, waits for its final
+  // answer and prints that on stdout. It needs the app running with
+  // Settings → For developers → Local control API and Allow actions on.
+  { id: "cos", name: "Chat On Steroids", bin: "cos", run: "cos -p", url: "https://github.com/totec448-spec/chat-on-steroids", args: (p) => ["-p", p] },
 ];
 
 function searchDirs(): string[] {
@@ -138,17 +147,75 @@ export function findBin(bin: string, dirs = searchDirs()): string | null {
   return null;
 }
 
+/**
+ * Every known engine, installed or not.
+ *
+ * `enabled` is the Config page's switch, not a capability: an engine can be
+ * installed and switched off (Claude and Codex start that way), and an engine
+ * that is switched on but not installed still lists an Install link. Callers
+ * that pick a runtime filter on BOTH.
+ */
 export function detectClis() {
   const dirs = searchDirs();
+  const root = careerOpsRoot();
+  const disabled = readDisabledClis(root);
   return KNOWN.map((c) => {
     const found = findBin(c.bin, dirs);
-    return { id: c.id, name: c.name, run: c.run, url: c.url, installed: !!found, path: found };
+    return {
+      id: c.id,
+      name: c.name,
+      run: c.run,
+      url: c.url,
+      installed: !!found,
+      path: found,
+      enabled: !disabled.has(c.id),
+    };
   });
 }
 
+/** Whether `id` names an engine career-ops knows, installed or not. */
+function isKnownCli(id: string): boolean {
+  return KNOWN.some((c) => c.id === id);
+}
+
+/**
+ * Flip one engine's switch and return the refreshed list for the page.
+ *
+ * The decision itself is pure and lives in cli-toggles.mjs (`decideToggle`) so
+ * the one rule that can leave the dashboard with nothing to run on is covered
+ * by the suite. This wrapper adds the PATH scan it needs and the post-write
+ * re-check: two switches clicked at once can each pass a pre-write check, and
+ * whichever request sees the empty usable set puts its own engine back.
+ */
+export function toggleCli(id: string, enabled: boolean) {
+  if (!isKnownCli(id)) return null;
+  const root = careerOpsRoot();
+  const before = detectClis();
+  const usableIds = before.filter((c) => c.installed && c.enabled).map((c) => c.id);
+  // The set detectClis() already read, not a second trip to the store.
+  const disabledNow = new Set(before.filter((c) => !c.enabled).map((c) => c.id));
+  const decision = decideToggle(disabledNow, id, enabled, usableIds);
+  if ("error" in decision) return decision;
+
+  setCliEnabled(root, id, enabled);
+  const clis = detectClis();
+  const wasEnabled = before.find((c) => c.id === id)?.enabled === true;
+  if (!enabled && wasEnabled && clis.filter((c) => c.installed && c.enabled).length === 0) {
+    setCliEnabled(root, id, true);
+    return { error: LAST_ENGINE_ERROR } as const;
+  }
+  return { clis } as const;
+}
+
+/**
+ * The binary for `id`, while the engine is installed AND switched on.
+ *
+ * Both halves are required: a stale saved cliId must not reach an engine the
+ * user switched off, and a switch must not invent a binary that is not there.
+ */
 export function resolveCli(id: string): { spec: CliSpec; binPath: string } | null {
   const spec = KNOWN.find((c) => c.id === id);
-  if (!spec) return null;
+  if (!spec || !isCliEnabled(careerOpsRoot(), id)) return null;
   const binPath = findBin(spec.bin);
   if (!binPath) return null;
   return { spec, binPath };
@@ -171,7 +238,22 @@ export type CliResolution = { spec: CliSpec; binPath: string; substitutedFrom: s
 export function resolveCliOrFallback(id: string): CliResolution | null {
   const direct = resolveCli(id);
   if (direct) return { ...direct, substitutedFrom: null };
-  const pick = pickUsableCli(id, detectClis(), readRememberedCli(careerOpsRoot()));
+  const clis = detectClis();
+  // The engine is installed but switched off in Config: run on the engine
+  // Config and the client resolver would choose — remembered first, then the
+  // first usable — rather than 404, and say so via substitutedFrom. This is the
+  // cross-browser case: another profile still holds the id in localStorage
+  // after this one turned the engine off. One rule everywhere matters here:
+  // CV Studio sends the raw saved id, so picking a different engine from a job
+  // would make the two surfaces disagree about the same choice.
+  // A stale/unknown id is still not guessed at: that is the #4607 rule below.
+  const requested = clis.find((c) => c.id === id);
+  if (requested?.installed && requested.enabled === false) {
+    const choice = pickDefaultInstalled(clis, readRememberedCli(careerOpsRoot()));
+    const fallback = choice ? resolveCli(choice) : null;
+    if (fallback) return { ...fallback, substitutedFrom: id };
+  }
+  const pick = pickUsableCli(id, clis, readRememberedCli(careerOpsRoot()));
   if (!pick.id) return null;
   const fallback = resolveCli(pick.id);
   return fallback ? { ...fallback, substitutedFrom: pick.substitutedFrom } : null;
@@ -180,14 +262,18 @@ export function resolveCliOrFallback(id: string): CliResolution | null {
 /** The notice a route shows when it ran a different CLI than the one it was sent. */
 export function cliSubstitutionNotice(r: CliResolution): string | null {
   if (!r.substitutedFrom) return null;
-  return `Saved CLI '${r.substitutedFrom}' is not installed — using ${r.spec.name} instead. Pick one in Config to make this permanent.`;
+  return `Saved CLI '${r.substitutedFrom}' is unavailable — using ${r.spec.name} instead. Pick one in Config to make this permanent.`;
 }
 
 /** The 404 body when no CLI can be resolved: which CLIs ARE installed, and where to choose. */
 export function cliUnavailableError(id: string): { error: string; installed: string[] } {
-  const installed = installedCliIds(detectClis());
+  const all = detectClis();
+  const installed = installedCliIds(all);
+  const switchedOff = all.filter((c) => c.installed && c.enabled === false).map((c) => c.id);
   const error = installed.length
-    ? `CLI '${id}' not found on this machine. Installed: ${installed.join(", ")} — choose one in Config.`
-    : `CLI '${id}' not found on this machine, and no supported CLI is installed. Install one, then choose it in Config.`;
+    ? `CLI '${id}' is not available. Available: ${installed.join(", ")} — choose one in Config.`
+    : switchedOff.length
+      ? `CLI '${id}' is not available, and every installed engine is switched off (${switchedOff.join(", ")}). Switch one on in Config.`
+      : `CLI '${id}' is not available, and no supported CLI is installed. Install one, then choose it in Config.`;
   return { error, installed };
 }

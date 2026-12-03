@@ -1,5 +1,5 @@
 /**
- * @typedef {{ type: "text", text: string } | { type: "tool", name: string } | { type: "status", label: string }} JobProgress
+ * @typedef {{ type: "text", text: string } | { type: "tool", name: string } | { type: "status", label: string } | { type: "keepalive" }} JobProgress
  * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
  */
 
@@ -52,10 +52,11 @@ export async function readJobStream(stream, onProgress) {
         ...(typeof event.reportN === "number" ? { reportN: event.reportN } : {}),
       };
     }
-    if (event?.type === "text" && typeof event.text === "string") onProgress(event);
+    if (event?.type === "keepalive") onProgress({ type: "keepalive" });
+    else if (event?.type === "text" && typeof event.text === "string") onProgress(event);
     else if (event?.type === "tool" && typeof event.name === "string") onProgress(event);
     else if (event?.type === "status" && typeof event.label === "string") onProgress(event);
-    // Keepalives and future non-terminal events do not confirm completion.
+    // Keepalives confirm transport activity. Future events remain ignorable.
     return null;
   };
 

@@ -10,13 +10,14 @@ import { atomicWrite, atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { matchesTailoredCv, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
-import { markTrackerReady, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
+import { MAX_TRIM_ATTEMPTS } from "@/lib/cv-trim.mjs";
+import { markTrackerReady, OVERFLOW_DRAFT_RE, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
 import { escapeHtml, htmlText, parseBlocks, renderBlocks, type BlockTree } from "./html-blocks.mjs";
 import { parseBaseCv } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
-import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
+import { buildStudioDoc, compactStudioHtml, emptyEdits, parseEdits, resolveStudio, trimStudioEdits, type StudioDoc, type StudioEdits } from "./studio.mjs";
 import { refreshReportForCompleteCoverage, updateTrackerScore } from "./report-refresh.mjs";
 
 const EDITED_SUFFIX = "-edited";
@@ -34,6 +35,7 @@ export function missingDataFolderMessage(): string | null {
 }
 
 export type PdfExportFailure = { ok: false; error: string };
+export type StudioRenderProgress = { stage: string; label: string; percent: number };
 
 export type StudioLoad =
   | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
@@ -273,7 +275,7 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string,
   return { claims, warning: voice.voiceDashWarning(issues) };
 }
 
-export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[]; verdict?: { score: string; decision: string } } | { ok: false; error: string };
+export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[]; edits: StudioEdits; verdict?: { score: string; decision: string } } | { ok: false; error: string };
 
 function profileConfirmsUkWorkAuthorisation(root: string) {
   try {
@@ -325,10 +327,18 @@ function refreshEvaluationAfterSave(load: Extract<StudioLoad, { ok: true }>, key
  * data/pdf-index.tsv points Apply at the edited PDF. `indexed` is false when
  * the render succeeded but the index still names another PDF.
  */
-export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, edits: StudioEdits): Promise<RenderOutcome> {
+export async function renderEditedPdf(
+  load: Extract<StudioLoad, { ok: true }>,
+  edits: StudioEdits,
+  options: { onProgress?: (progress: StudioRenderProgress) => void } = {},
+): Promise<RenderOutcome> {
   const root = careerOpsRoot();
-  const { view, added, coverage } = resolveStudio(load.doc, edits);
-  const html = renderBlocks(load.tree, view, { added });
+  const progress = (stage: string, label: string, percent: number) => options.onProgress?.({ stage, label, percent });
+  progress("preparing", "Preparing the full CV", 5);
+  let finalEdits = edits;
+  let resolved = resolveStudio(load.doc, finalEdits);
+  let sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added });
+  let html = sourceHtml;
   const outDir = path.join(root, "output");
   const editedStem = path.join(outDir, load.file.replace(/\.html$/i, EDITED_SUFFIX));
   const editedHtml = `${editedStem}.html`;
@@ -338,7 +348,43 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
   // The HTML builder declares the sheet through its body width. A plain
   // template may have no @page size rule until the PDF renderer adds it.
   const format = /(?:\bsize:\s*a4\b|\bmax-width:\s*210mm\b)/i.test(html) ? "a4" : "letter";
-  const render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+  const coreRoot = resolveCodeRoot(process.cwd(), process.env);
+  progress("validating", "Validating facts and page count", 18);
+  let render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+  const trimWarnings: string[] = [];
+
+  const overflowMessage = () => /CV is \d+ pages?; the allowed maximum is \d+ pages?\./.exec(render.stderr)?.[0] ?? null;
+  const removeOverflowDraft = () => {
+    const draft = OVERFLOW_DRAFT_RE.exec(render.stderr)?.[1];
+    if (draft && path.dirname(path.resolve(draft)) === outDir) fs.rmSync(path.resolve(draft), { force: true });
+  };
+
+  for (let density = 1; !render.delivered && density <= 2; density++) {
+    const over = overflowMessage();
+    if (!over) break;
+    progress("compressing", density === 1 ? "Tightening spacing while keeping every role" : "Applying the compact two-page layout", density === 1 ? 38 : 55);
+    removeOverflowDraft();
+    html = compactStudioHtml(sourceHtml, density);
+    atomicWrite(editedHtml, html);
+    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+    if (render.delivered) trimWarnings.push(`${over} Compressed the print layout to retain the full experience evidence.`);
+  }
+
+  for (let attempt = 1; !render.delivered && attempt <= MAX_TRIM_ATTEMPTS; attempt++) {
+    const over = overflowMessage();
+    if (!over) break;
+    const trimmed = trimStudioEdits(load.doc, edits, attempt);
+    if (!trimmed.removed.length) break;
+    progress("balancing", `Balancing role detail, pass ${attempt} of ${MAX_TRIM_ATTEMPTS}`, 65 + attempt * 7);
+    finalEdits = trimmed.edits;
+    resolved = resolveStudio(load.doc, finalEdits);
+    sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added });
+    html = compactStudioHtml(sourceHtml, 2);
+    removeOverflowDraft();
+    atomicWrite(editedHtml, html);
+    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+    trimWarnings.push(`${over} Balanced the CV to fit (pass ${attempt}): removed ${trimmed.removed.length} lower-priority bullet(s) while retaining at least three substantive bullets in each established role.`);
+  }
   // A render over a warn-only page budget exits 0 but leaves nothing at
   // editedPdf (the PDF went to a sibling .overflow.pdf draft, #6377), so the
   // exit code alone would keep an HTML and mark the tracker ready for a PDF
@@ -348,10 +394,13 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
     else atomicWrite(editedHtml, previousHtml);
     return { ok: false, error: undeliveredRenderError(render, editedPdf) };
   }
-  const warnings = render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean);
+  const warnings = [...trimWarnings, ...render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean)];
+  saveEdits(load.reportNum, finalEdits);
+  progress("indexing", "Saving the PDF for Apply", 92);
   const mark = await markTrackerReady({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, reportNum: load.reportNum });
   if (!mark.ok) warnings.push(`PDF rendered, but the tracker's PDF column was not updated${mark.data?.error ? `: ${mark.data.error}` : "."}`);
-  const verdict = refreshEvaluationAfterSave(load, coverage.present, coverage.present.length + coverage.missing.length);
+  const verdict = refreshEvaluationAfterSave(load, resolved.coverage.present, resolved.coverage.present.length + resolved.coverage.missing.length);
   const index = await pdfPathStatusForReport(load.reportNum);
-  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings, ...(verdict ? { verdict } : {}) };
+  progress("complete", "CV ready for your application", 100);
+  return { ok: true, pdf: path.basename(editedPdf), indexed: index.status === "found" && index.path === path.resolve(editedPdf), warnings, edits: finalEdits, ...(verdict ? { verdict } : {}) };
 }

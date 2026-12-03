@@ -663,6 +663,17 @@ test("evaluate's kill budget gives real headroom, not the old 285s floor (#3124)
   assert.equal(killMsForKind("fix-portal"), 780_000, "kinds with no post-agent phase keep the longer budget");
 });
 
+// Chat On Steroids does not stream: it waits on a ChatGPT tab and prints the
+// answer once, so its runs outlast a streaming CLI's window and need room past
+// the hosted maxDuration (it only works on this machine, loopback).
+test("the non-streaming CoS engine gets a longer window than any streaming CLI", () => {
+  assert.equal(killMsForKind("evaluate", "cos"), 1_800_000, "a long evaluation on CoS must not be cut off mid-report");
+  assert.equal(killMsForKind("cover", "cos"), 1_200_000, "cover drafting gets a longer, still bounded window on CoS");
+  assert.equal(killMsForKind("pdf", "cos"), 1_800_000, "pdf's agent phase gets the same room; its render still runs after");
+  assert.equal(killMsForKind("evaluate"), 740_000, "every other engine keeps its existing budget");
+  assert.equal(killMsForKind("evaluate", "claude"), 740_000, "naming another engine changes nothing");
+});
+
 test("a timed-out run reads as a timeout, never as 'didn't save a report' (#3124)", () => {
   const msg = timeoutMessage(780_000, "evaluate");
   assert.match(msg, /780s time limit/, "the message names the limit it hit");

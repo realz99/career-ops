@@ -2,9 +2,20 @@
 // under `node --test` (no TypeScript loader). saved-cli.ts re-exports these, so
 // there is one implementation rather than a mirrored copy in the suite.
 
-/** The single installed CLI, or null when there is not exactly one. */
+/**
+ * An engine a run may actually use: installed AND switched on in Config.
+ *
+ * `enabled` is absent in older payloads and in every caller that predates the
+ * switches, so only an explicit `false` excludes an engine — an entry without
+ * the field keeps the old meaning of "installed".
+ */
+function usable(c) {
+  return !!c && !!c.installed && c.enabled !== false;
+}
+
+/** The single usable CLI, or null when there is not exactly one. */
 export function pickSoleInstalled(clis) {
-  const installed = (clis || []).filter((c) => c && c.installed);
+  const installed = (clis || []).filter(usable);
   return installed.length === 1 ? installed[0].id : null;
 }
 
@@ -21,7 +32,7 @@ export function pickSoleInstalled(clis) {
  * @param {string | null} [remembered]
  */
 export function pickDefaultInstalled(clis, remembered = null) {
-  return keepIfInstalled(remembered, clis) || (clis || []).find((c) => c && c.installed)?.id || null;
+  return keepIfInstalled(remembered, clis) || (clis || []).find(usable)?.id || null;
 }
 
 /**
@@ -32,7 +43,7 @@ export function pickDefaultInstalled(clis, remembered = null) {
  */
 export function keepIfInstalled(id, clis) {
   if (!id) return null;
-  return (clis || []).some((c) => c && c.id === id && c.installed) ? id : null;
+  return (clis || []).some((c) => c && c.id === id && usable(c)) ? id : null;
 }
 
 /**
@@ -58,7 +69,40 @@ export function pickUsableCli(id, clis, remembered = null) {
   return fallback ? { id: fallback, substitutedFrom: id || null } : { id: null, substitutedFrom: null };
 }
 
-/** Installed CLI ids, for an error that tells the user what they can pick. */
+/**
+ * What a client run should do with a saved cliId, given the current list.
+ *
+ * The switches make three cases that used to look identical (#4012) distinct,
+ * and only one of them may overwrite the user's saved choice:
+ *
+ * - usable            -> it
+ * - installed but OFF -> the engine Config would show, and `switched-off` so the
+ *                        caller can say which switch moved the run and KEEP the
+ *                        saved id (switch it back on and it is chosen again)
+ * - missing/unknown   -> the engine Config would show, as `not-installed`, which
+ *                        the caller persists (the saved CLI is gone)
+ * - nothing saved     -> the engine Config would show, as a seed
+ *
+ * `id` is null when nothing is usable — the caller then says so instead of
+ * launching a run that 404s.
+ *
+ * @param {string | null | undefined} saved
+ * @param {unknown[]} clis
+ * @param {string | null} [remembered]
+ * @returns {{ id: string | null, stale: null | "not-installed" | "switched-off" }}
+ */
+export function pickForSaved(saved, clis, remembered = null) {
+  if (keepIfInstalled(saved, clis)) return { id: saved, stale: null };
+  const entry = (clis || []).find((c) => c && c.id === saved);
+  const switchedOff = !!saved && entry?.installed === true && entry?.enabled === false;
+  return {
+    id: pickDefaultInstalled(clis, remembered),
+    stale: saved ? (switchedOff ? "switched-off" : "not-installed") : null,
+  };
+}
+
+/** Usable CLI ids (installed and switched on), for an error that tells the
+ *  user what they can pick. Switched-off engines are not a choice. */
 export function installedCliIds(clis) {
-  return (clis || []).filter((c) => c && c.installed && typeof c.id === "string").map((c) => c.id);
+  return (clis || []).filter((c) => usable(c) && typeof c.id === "string").map((c) => c.id);
 }

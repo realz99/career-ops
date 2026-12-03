@@ -12,6 +12,29 @@
 export const MAX_CAPTURE_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_LABEL_CHARS = 200;
 
+/** The one plain sentence this UI uses for a posting URL it cannot take. */
+const URL_ADVICE = "Paste a full job-posting URL (https://…).";
+
+const NOT_A_LINK = "That link isn’t a complete web address. Copy the full job-posting URL (starting https://) from the address bar and paste it again.";
+
+/**
+ * captureJd() refuses a bad URL with its own wording (jd-capture.mjs:
+ * "url must be a valid absolute http(s) URL without internal whitespace,
+ * controls, backslashes, pipes, or malformed escapes"). That sentence is for
+ * whoever maintains the core; the home page shows plain advice instead. Every
+ * other failure — a dead child, a name that could not be derived — passes
+ * through untouched, so a real failure is never disguised as a bad link.
+ *
+ * @param {unknown} error
+ * @returns {string}
+ */
+export function readableCaptureError(error) {
+  const said = String(error ?? "").trim();
+  if (!/^url must (?:be|use)\b/i.test(said)) return said;
+  if (/no credentials/i.test(said)) return "That link has a username and password in it. Paste the job-posting URL without them.";
+  return NOT_A_LINK;
+}
+
 /**
  * @param {unknown} body
  * @returns {{ input: { url: string, text?: string, company?: string, role?: string } } | { error: string }}
@@ -19,7 +42,7 @@ const MAX_LABEL_CHARS = 200;
 export function parseCaptureRequest(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "bad request" };
   const { url, text, company, role } = /** @type {Record<string, unknown>} */ (body);
-  if (typeof url !== "string" || !url.trim()) return { error: "Paste a full job-posting URL (https://…)." };
+  if (typeof url !== "string" || !url.trim()) return { error: URL_ADVICE };
 
   /** @type {{ url: string, text?: string, company?: string, role?: string }} */
   const input = { url: url.trim() };

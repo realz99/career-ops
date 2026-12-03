@@ -193,7 +193,12 @@ export async function driveSession(
   if (refusedAtStart) return refusedAtStart;
   const resolved = resolveCli(cliId);
   if (!resolved || cliId !== "claude") {
-    return { reached: false, turns: 0, reason: "Agentic drive currently needs Claude Code (browser-driving CLI).", steps };
+    // Claude is the only browser-driving CLI, so a switched-off Claude Code is
+    // the real cause more often than "you picked another engine" — name it.
+    const reason = resolveCli("claude")
+      ? "Agentic drive currently needs Claude Code (browser-driving CLI)."
+      : "Agentic drive needs Claude Code, which is switched off or not installed — switch it on in Config, then try again.";
+    return { reached: false, turns: 0, reason, steps };
   }
   const shot = async () => {
     try {

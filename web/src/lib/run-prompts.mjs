@@ -15,6 +15,9 @@ import { REPORT_ENVELOPE_INSTRUCTION } from "./report-envelope.mjs";
 import { EVALUATION_GATE_INSTRUCTION } from "./evaluation-gate.mjs";
 import { COVER_TONES } from "./cover-brief.mjs";
 import { DEFAULT_PROFILE_REF, profileNote } from "./core/profile-path.mjs";
+import { HUMANIZER_OUTPUT_DIRECTIVE } from "./humanizer-prompt.mjs";
+
+export { HUMANIZER_OUTPUT_DIRECTIVE } from "./humanizer-prompt.mjs";
 
 /**
  * Is this company name safe to interpolate into a shell command inside a prompt?
@@ -255,7 +258,7 @@ export function buildPrompt({ kind, input, memory, today, postedAt, lang, cvTemp
     ? ` If those signals remain genuinely ambiguous, this is an unattended run and nobody can answer a question: do not stop or ask the candidate. Continue with the first/primary market (${resolvedLang.modesDir}) and state both the ambiguity and that primary-market fallback explicitly in the report header or Block G before persisting.\n\n`
     : "";
   const marketNote = sharedMarketNote + marketSelectionNote;
-  const languageDirective = `\n\nWrite all human-facing output in "${resolvedLang.output}" regardless of the language of these instructions or the job description.${marketNote}\n`;
+  const languageDirective = `\n\nWrite all human-facing output in "${resolvedLang.output}" regardless of the language of these instructions or the job description.${marketNote}\n\n${HUMANIZER_OUTPUT_DIRECTIVE}\n`;
   const mem = (memory.trim() ? `\n\nDurable notes about the user (from their profile):\n${memory.trim()}\n` : "") + languageDirective;
   if (kind === "research") {
     return `You are investigating the user's OWN work / portfolio to surface job-search-relevant strengths, headless. Investigate the target (use WebFetch for URLs; read local files if referenced) and report: what it is, why it is impressive, and how to leverage it in their job search — which roles/claims it supports and how to frame it on a CV. Be specific, honest, and encouraging. Report only: never submit, send, or click Apply anywhere, and contact no one — you are investigating the user's own work, not acting on it.${mem}
@@ -279,6 +282,8 @@ Target: ${input}`;
 2. Apply the mode's Evidence and bullet writing rules. For each essential criterion and relevant responsibility, check for evidence missing from the draft. Add concrete source-backed tasks, methods, deliverables and outcomes, and place them under the role or project that supports them. Put the strongest evidence first within each role and reflect relevant skills in the summary and competencies. Use specific competency labels in sentence case and retain the source's spelling and casing for named software and credentials. Use active verbs and include verified metrics when available. Use double asterisks for a short verified achievement or metric, and leave the rest of the bullet in regular weight. Use no photo or colour-coded text. Keep Work Experience in reverse-chronological order, preserving company, title and dates from cv.md. Use only supported facts and keep the candidate's actual level of ownership. When an exact JD term is unsupported, use the strongest related supported evidence and continue. Apply the Humanizer rules from modes/_custom.md to every candidate-facing summary, competency and bullet in the same pass. Emit a complete CV envelope with no gap list, caveat or refusal commentary.
 3. Emit the tailored CV as one JSON object matching the JSON Input Schema in modes/pdf.md. Do not fill an HTML template and do not emit HTML. Do NOT run modes/pdf.md's template-resolution step. The platform already resolved the template through cv-templates.mjs and builds the HTML itself. ${cvEnvelopeInstruction(pageFormat)}
 4. Emit the envelope EXACTLY ONCE. The platform writes the HTML, renders the PDF, and updates the tracker's PDF column itself, only after a confirmed successful render. Do not submit anything anywhere.
+
+${HUMANIZER_OUTPUT_DIRECTIVE}
 
 After the envelope, end with EXACTLY one final line: VERDICT: {5 if the complete JSON envelope was emitted, else 1}/5 — {a one-line summary, ≤12 words}`;
   }
@@ -309,6 +314,8 @@ End with EXACTLY one final line: VERDICT: {5 if a complete draft was written, el
 2. Open portals.yml, find the "${input}" entry under tracked_companies, and update its careers_url (and any api/slug field) to the suggested WORKING ATS URL. Change ONLY this one company; preserve all other YAML structure, comments and formatting exactly.
 3. Re-run \`node ${shellFromCheckout("verify-portals.mjs", codeRoot)}\` and confirm "${input}" now shows ✅ live (not ❌).
 If NO slug variant resolves, say so clearly and leave portals.yml unchanged. Never touch any other company. This is a config repair: do not submit, send, or click Apply anywhere, and edit no file other than portals.yml.
+
+${HUMANIZER_OUTPUT_DIRECTIVE}
 
 End with EXACTLY one final line: VERDICT: {5 if now live, else 1}/5 — {what you changed, ≤12 words}`;
   }

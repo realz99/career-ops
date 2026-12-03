@@ -13,6 +13,7 @@ import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { HUMANIZER_OUTPUT_DIRECTIVE } from "@/lib/humanizer-prompt.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -36,6 +37,7 @@ export const maxDuration = 600;
 const OUTPUT_CONTRACT = `
 
 --- OUTPUT CONTRACT (the career-ops WEB is parsing your stream) ---
+${HUMANIZER_OUTPUT_DIRECTIVE}
 Follow modes/discover.md exactly. You are running headless for the web:
 - You are a PROPOSER — never write a file (Write/Edit/Bash are disabled).
 - Emit each candidate as ONE line, never inside a code fence:

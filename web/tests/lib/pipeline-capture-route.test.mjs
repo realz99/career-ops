@@ -86,7 +86,11 @@ test("a URL the core refuses is a 400 and writes nothing", async () => {
   for (const url of ["https://user:pw@example.com/job", "ftp://example.com/job", "https://example.com/a b"]) {
     const res = await post({ url });
     assert.equal(res.status, 400, url);
-    assert.equal((await res.json()).ok, false);
+    const data = await res.json();
+    assert.equal(data.ok, false);
+    // The core's own sentence is for maintainers: the form speaks plain words.
+    assert.doesNotMatch(data.error, /^url must/i, `${url}: core wording reached the UI`);
+    assert.match(data.error, /job-posting URL|link/i, url);
   }
   assert.equal(pipeline(), before);
 });

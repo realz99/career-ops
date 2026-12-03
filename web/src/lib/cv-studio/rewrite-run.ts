@@ -2,7 +2,7 @@ import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
-import { resolveCliOrFallback } from "@/lib/clis";
+import { cliSubstitutionNotice, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { rewriteGate } from "@/lib/cv-studio/rewrite.mjs";
 
@@ -17,6 +17,9 @@ export function runRewrite(cliId: string, prompt: string): Promise<RewriteRun> {
   const resolved = resolveCliOrFallback(cliId);
   if (!resolved) return Promise.resolve({ ok: false, reason: "no-cli" });
   const { spec, binPath } = resolved;
+  // A rewrite runs on whichever engine is available, but the user is told when
+  // that is not the one they saved (installed-but-switched-off included).
+  const substitution = cliSubstitutionNotice(resolved);
   const fencing = fencingReport({ cliId: spec.id, cliName: spec.name, capabilities: CAPS.localReadOnly });
   const gate = rewriteGate(spec.id, fencing);
   if (!gate.run) return Promise.resolve({ ok: false, reason: "unfenced", detail: fencing.notice ?? undefined });
@@ -42,7 +45,11 @@ export function runRewrite(cliId: string, prompt: string): Promise<RewriteRun> {
     }, KILL_MS);
     child.on("close", (code: number | null) => {
       clearTimeout(killer);
-      resolve(code === 0 ? { ok: true, reply: out, warning: gate.warning } : { ok: false, reason: "failed", detail: err.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) });
+      resolve(
+        code === 0
+          ? { ok: true, reply: out, warning: [substitution, gate.warning].filter(Boolean).join(" ") || null }
+          : { ok: false, reason: "failed", detail: err.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) },
+      );
     });
     child.on("error", (e: Error) => {
       clearTimeout(killer);

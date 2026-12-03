@@ -459,7 +459,16 @@ export function newCompletedReportNum(beforeEntries, afterEntries) {
 // searches routinely run longer — and the kill then misreported as "didn't save
 // a report" (#3124).
 export const RUN_MAX_DURATION_S = 800;
-export function killMsForKind(kind) {
+export function killMsForKind(kind, cliId) {
+  // Chat On Steroids does not stream: it drives a ChatGPT tab through its local
+  // control API, the tab may finish another answer first, and nothing reaches
+  // stdout until the whole report has been written. Its runs therefore outlast
+  // a streaming CLI's window, and the host's SIGTERM would cut a good report
+  // off mid-envelope ("<<report-md>> was never closed"). Give it room. The
+  // 800s maxDuration below is the hosted-serverless ceiling; this engine only
+  // works on this machine (loopback control API), under server.mjs, which does
+  // not enforce it.
+  if (cliId === "cos") return kind === "cover" ? 1_200_000 : 1_800_000;
   if (kind === "pdf") return 600_000;
   if (kind === "evaluate") return 740_000;
   if (kind === "cover") return 120_000;
@@ -518,7 +527,7 @@ export function noOutputError({ emittedText, sawError, cleanExit, stderrSnippet 
 // a report": a timeout and a CLI that couldn't write are different failures, and
 // blaming the CLI sends the user to re-check the wrong thing (#3124).
 export function timeoutMessage(killMs, kind) {
-  return `This run passed the ${Math.round(killMs / 1000)}s time limit and was stopped before it could finish — re-run it, or run a very long ${kind} on Claude Code directly. The CLI was working; we cut it off, so it isn't recorded as a result.`;
+  return `This run passed the ${Math.round(killMs / 1000)}s time limit and was stopped before it could finish — re-run it, or run such a long ${kind} outside the dashboard. The CLI was working; we cut it off, so it isn't recorded as a result.`;
 }
 
 /**

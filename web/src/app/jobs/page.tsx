@@ -6,6 +6,7 @@ import { useJobs } from "@/components/jobs/job-store";
 import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { pillTone } from "@/components/jobs/worker-pills";
 import { cn } from "@/lib/cn";
+import { jobIsStalled } from "@/lib/job-heartbeat.mjs";
 
 const TONE_CHIP = {
   good: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-400",
@@ -52,10 +53,13 @@ export default function JobsHistory() {
           {jobs.map((j) => {
             const tone = pillTone(j);
             const gate = evaluationGateForJob(j);
+            const stalled = jobIsStalled(j);
             return (
               <li key={j.id}>
                 <Link href={`/jobs/${j.id}`} className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-hover">
-                  {j.status === "running" ? (
+                  {stalled ? (
+                    <AlertTriangle className="size-4 shrink-0 text-amber-500" />
+                  ) : j.status === "running" ? (
                     <Loader2 className="size-4 shrink-0 animate-spin text-brand-text" />
                   ) : gate || j.status === "gated" ? (
                     <CirclePause className="size-4 shrink-0 text-amber-500" />
@@ -75,7 +79,7 @@ export default function JobsHistory() {
                       {j.result.score}/5
                     </span>
                   )}
-                  <span className="hidden shrink-0 text-xs capitalize text-faint sm:block">{jobStateLabel(j)}</span>
+                  <span className="hidden shrink-0 text-xs capitalize text-faint sm:block">{stalled ? "Needs attention" : jobStateLabel(j)}</span>
                 </Link>
               </li>
             );
