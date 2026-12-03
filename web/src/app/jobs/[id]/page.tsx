@@ -18,6 +18,7 @@ import { CoverAnswers } from "@/components/jobs/cover-answers";
 import { displayJobSteps } from "@/lib/job-step-display.mjs";
 import { JobProgress } from "@/components/jobs/job-progress";
 import { jobIsStalled } from "@/lib/job-heartbeat.mjs";
+import { JobResultActions } from "@/components/jobs/job-result-actions";
 
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -76,6 +77,8 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
         </div>
       </section>
 
+      {job.kind === "evaluate" && job.status === "done" && <JobResultActions key={job.id} job={job} query={query} />}
+
       {job.status === "running" && (
         <section className={`mt-5 rounded-2xl border p-5 ${stalled ? "border-amber-500/40 bg-amber-500/5" : "border-border bg-surface/40"}`} aria-label="Run progress">
           <JobProgress job={job} />
@@ -99,7 +102,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
               {checking ? <Loader2 className="size-3.5 animate-spin" /> : <Radio className="size-3.5" />}
               {checking ? "Checking worker…" : "Check worker"}
             </button>
-            {checkResult === "active" && <span className="text-sm text-emerald-700 dark:text-emerald-400">The server confirms it is running.</span>}
+            {checkResult === "active" && <span className="text-sm text-emerald-800 dark:text-emerald-400">The server confirms it is running.</span>}
             {checkResult === "starting" && <span className="text-sm text-amber-800 dark:text-amber-300">The request is still starting or waiting for a worker slot.</span>}
             {checkResult === "unknown" && <span className="text-sm text-amber-800 dark:text-amber-300">The server status could not be read. Try the check again.</span>}
             {stalled && canRetryJob(job.id) && (

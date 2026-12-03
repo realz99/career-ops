@@ -46,7 +46,7 @@ export function leverCopy() {
     closeTitle: "CV gaps",
     closeHint: "Gaps in the match between your CV and the role. The match dimension can move the score.",
     verifyTitle: "Application details",
-    verifyHint: "Confirm before submission. These details do not change the 1 to 5 score.",
+    verifyHint: "Confirm before submission. This does not change the 1 to 5 score.",
     strengthsTitle: "Working for you",
     strengthsHint: "The strongest matches named for this role.",
   };

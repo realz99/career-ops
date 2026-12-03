@@ -24,6 +24,7 @@ import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
 import { CSJ_PASTE_MESSAGE, prepareCsjPosting } from "@/lib/csj-posting";
+import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -158,9 +159,12 @@ export async function POST(req: Request) {
   const cliId = spec.id;
   const substitution = cliSubstitutionNotice(resolved);
   const capabilities = capabilitiesFor(kind);
-  if (!isCliAllowedForCapabilities(cliId, capabilities)) {
+  if (!isCliAllowedForCapabilities(cliId, capabilities, kind)) {
+    const error = capabilities.writes
+      ? `CLI '${cliId}' cannot run write-capable worker '${kind}' without a verified permission adapter.`
+      : `CLI '${cliId}' cannot run worker '${kind}': it cannot be kept from running shell commands.`;
     return new Response(
-      JSON.stringify({ error: `CLI '${cliId}' cannot run write-capable worker '${kind}' without a verified permission adapter.` }),
+      JSON.stringify({ error }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }
@@ -228,6 +232,22 @@ export async function POST(req: Request) {
       JSON.stringify({ error: "Add your CV first so I can score this against you — drop it on the home page." }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
+  }
+
+  // A pasted job description is evaluated from its archive under jds/ (#7854):
+  // the text is read here, behind the reference and file checks in
+  // jd-local.mjs, and handed to the worker inline, so nothing is fetched. A
+  // plain PDF or HTML capture reference keeps its existing path: it is the run
+  // input, and the worker reads that file itself, as before. Any other `local:`
+  // input is refused before a worker or a tracker guard exists.
+  const localJd = kind === "evaluate" && isLocalInput(input) && !isWorkerReadLocalCapture(input) ? readLocalJd(careerOpsRoot(), input) : null;
+  if (localJd && !localJd.ok) {
+    return Response.json({ error: localJd.error }, { status: 400 });
+  }
+  // The same guard a prefetched JD gets below: text that carries the cut-off
+  // marker is not a whole posting, so it is not scored as one.
+  if (localJd && isTruncatedJd(localJd.text)) {
+    return Response.json({ error: "This job description says it was cut short (it contains \"[Job description truncated here:\"), so it was not scored. Paste the whole posting and try again. No AI run was started." }, { status: 422 });
   }
 
   const today = localISODate();
@@ -315,7 +335,7 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    if (kind === "evaluate" && !jobDescription) {
+    if (kind === "evaluate" && !jobDescription && !localJd) {
       const capture = await runCoreCli("capture-jd", ["--find", input, "--browser-text"], { signal: req.signal });
       if (capture.code === 0 && capture.stdout.trim()) {
         const saved = parseEvaluationPosting(input, capture.stdout);
@@ -327,13 +347,13 @@ export async function POST(req: Request) {
     }
     // A CSJ link alone cannot be read (human check page), so ask for the paste now
     // instead of letting the worker fail on the check page.
-    if (kind === "evaluate" && !jobDescription && csj?.csj) {
+    if (kind === "evaluate" && !jobDescription && !localJd && csj?.csj) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
       return Response.json({ error: CSJ_PASTE_MESSAGE }, { status: 422 });
     }
-    const prefetch = kind === "evaluate" && !jobDescription ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    const prefetch = kind === "evaluate" && !jobDescription && !localJd ? await prefetchJd(input, runCoreCli, req.signal) : null;
     // Read from the posting: keep it too. Nothing readable: keep the link.
-    if (kind === "evaluate" && !jobDescription && input) {
+    if (kind === "evaluate" && !jobDescription && !localJd && input) {
       if (prefetch?.text && !isTruncatedJd(prefetch.text)) await keeper.keepText(input, prefetch.text, { fetched: true });
       if (!keeper.kept) await keeper.keepLink(input);
     }
@@ -381,6 +401,7 @@ export async function POST(req: Request) {
       pastedJd,
       closedEvidence,
       candidateContext,
+      localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
     });
 
     const isClaude = cliId === "claude";
@@ -398,7 +419,9 @@ export async function POST(req: Request) {
     // stdout matches spec.parseEvent below; spec.args stays the plain-text argv the
     // envelope-parsing routes rely on.
     const buildArgs = (p: string) =>
-      isClaude ? claudeCliArgs({ kind, prompt: p }) : (spec.streamArgs ?? spec.args)(p);
+      isClaude
+        ? claudeCliArgs({ kind, prompt: p, codeRoot: path.resolve(codeRoot) === path.resolve(careerOpsRoot()) ? undefined : codeRoot })
+        : (spec.streamArgs ?? spec.args)(p);
     // The prompt inlines the whole _profile.md (#4003), so it can outgrow the OS
     // command-line limit (ENAMETOOLONG on Windows). Every kind that reaches here
     // can Read (see TOOL_SCOPES), so an oversized prompt goes to a file under the

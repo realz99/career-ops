@@ -6,6 +6,7 @@ import { keywordsInText, loadStudio, missingDataFolderMessage } from "@/lib/cv-s
 import { runRewrite } from "@/lib/cv-studio/rewrite-run";
 import { bulletShown, parseEdits, resolveStudio } from "@/lib/cv-studio/studio.mjs";
 import { careerOpsRoot, findReportFile } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 
 export const runtime = "nodejs";
 export const maxDuration = 150;
@@ -36,7 +37,7 @@ function humanizerInstructions() {
   const candidates = [
     path.join(os.homedir(), ".agents", "skills", "humanizer", "SKILL.md"),
     path.join(os.homedir(), ".codex", "skills", "humanizer", "SKILL.md"),
-    path.join(careerOpsRoot(), "modes", "_custom.md"),
+    path.join(resolveCodeRoot(process.cwd(), process.env), "modes", "_custom.md"),
   ];
   for (const file of candidates) {
     try {

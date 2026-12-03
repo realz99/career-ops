@@ -41,9 +41,8 @@ const KEEPALIVE_BYTES = 60_000;
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
 export function CvStudio({ n }: { n: string }) {
-  const searchParams = useSearchParams();
-  const listQuery = pipelineQuery(searchParams.toString());
-  const autoMaximise = searchParams.get("auto") === "maximise";
+  const listQuery = pipelineQuery(useSearchParams().toString());
+  const autoMaximise = useSearchParams().get("auto") === "maximise";
   const reportHref = `/pipeline/${encodeURIComponent(n)}${listQuery ? `?${listQuery}` : ""}`;
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   useEffect(() => {

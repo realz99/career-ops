@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Plus, Sparkles } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostBadge } from "@/components/cost/cost-badge";
@@ -9,8 +9,13 @@ import { FULL_EVALUATION } from "@/lib/evaluation-options.mjs";
 import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { JobProgress } from "@/components/jobs/job-progress";
+import { PasteJobForm } from "@/components/paste-job-form";
+import { ADD_JOB_TABS, tabForKey } from "@/lib/paste-job.mjs";
 
 const URL_HINT = "Paste a full job-posting URL (https://…).";
+
+const TAB_LABELS = { link: "Link", paste: "Paste text" } as const;
+type AddJobTab = keyof typeof TAB_LABELS;
 
 // Auto-pipeline, one click: paste a job URL → fire a real evaluation worker
 // (the same kind:"evaluate" that runs modes/oferta.md + writes the A–F report +
@@ -21,9 +26,10 @@ const URL_HINT = "Paste a full job-posting URL (https://…).";
 // capture-jd.mjs and do nothing else — no worker, no tokens. It never calls
 // startJob; Evaluate stays a separate, deliberate click.
 //
-// One description box serves all three paths: it is scored when the evaluator
-// must work from text, saved with "Add to pipeline", and prefilled when Copilot
-// hands an advert over via #copilot=<uuid>.
+// The Link tab carries the fork's description box: it is scored when the
+// evaluator must work from text, saved with "Add to pipeline", and prefilled
+// when Copilot hands an advert over via #copilot=<uuid>. The Paste text tab is
+// upstream's form for a job description with no URL at all.
 export function QuickEvaluate() {
   const { startJob, jobs } = useJobs();
   const { refetch } = usePipeline();
@@ -36,6 +42,9 @@ export function QuickEvaluate() {
   const [capturing, setCapturing] = useState(false);
   const [saving, setSaving] = useState(false);
   const { sections, setSections } = useEvaluationOptions();
+  const [tab, setTab] = useState<AddJobTab>("link");
+  const tabRefs = useRef<Record<AddJobTab, HTMLButtonElement | null>>({ link: null, paste: null });
+  const tabsId = useId();
   const activeJob = jobs.find((job) => job.id === jobId);
   const status = activeJob?.status;
   const running = status === "running";
@@ -57,6 +66,7 @@ export function QuickEvaluate() {
       const posting = parseEvaluationPosting(draft?.url, draft?.description);
       if (!posting.ok || !posting.url || !posting.description) return;
       cleanup();
+      setTab("link");
       setUrl(posting.url);
       setDescription(posting.description);
       setCaptureTitle(typeof draft.title === "string" ? draft.title.slice(0, 240) : "");
@@ -163,66 +173,103 @@ export function QuickEvaluate() {
     }
   }
 
+  // WAI-ARIA tabs: one tab stop, arrows (and Home/End) move and select.
+  function onTabKey(e: React.KeyboardEvent<HTMLButtonElement>) {
+    const next = tabForKey(tab, e.key);
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  }
+
   return (
     <div className="mt-7">
-      {captureTitle !== null && <p className="mb-2 text-sm font-medium text-foreground">{captureTitle || "Advert from Copilot"}</p>}
-      <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50">
-        <Sparkles className="size-4 shrink-0 text-brand-text/70" />
-        <input
-          aria-label="Job posting URL"
-          disabled={running}
-          value={url}
-          onChange={(e) => {
-            setUrl(e.target.value);
-            if (hint) say("");
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !capturing) run();
-          }}
-          placeholder="Paste a job URL to evaluate…"
-          // Read-only while a capture is in flight: its success clears both
-          // fields, which would otherwise erase a posting typed meanwhile.
-          readOnly={capturing}
-          className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
-        />
-        <button
-          type="button"
-          onClick={capture}
-          disabled={capturing || running}
-          title="Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
-        >
-          {capturing ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-          <span className="max-sm:sr-only">Add to pipeline</span>
-        </button>
-        <button
-          type="button"
-          onClick={run}
-          disabled={running || capturing}
-          className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-50"
-        >
-          Evaluate
-        </button>
+      <div role="tablist" aria-label="Add a job by" className="mb-2 inline-flex rounded-full border border-border bg-surface/70 p-0.5">
+        {ADD_JOB_TABS.map((t) => (
+          <button
+            key={t}
+            ref={(el) => {
+              tabRefs.current[t] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`${tabsId}-tab-${t}`}
+            aria-selected={tab === t}
+            aria-controls={`${tabsId}-panel-${t}`}
+            tabIndex={tab === t ? 0 : -1}
+            onClick={() => setTab(t)}
+            onKeyDown={onTabKey}
+            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${tab === t ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"}`}
+          >
+            {TAB_LABELS[t]}
+          </button>
+        ))}
       </div>
-      <div className="mt-3 max-w-xl">
-        <label htmlFor="quick-job-description" className="text-sm font-medium text-foreground">Job description <span className="font-normal text-muted">(optional with a URL)</span></label>
-        <textarea
-          id="quick-job-description"
-          aria-describedby="quick-job-description-help"
-          disabled={running}
-          value={description}
-          onChange={(e) => {
-            setDescription(e.target.value);
-            if (hint) say("");
-          }}
-          rows={4}
-          placeholder="Paste the full job description here…"
-          readOnly={capturing}
-          className="mt-1.5 w-full resize-y rounded-xl border border-border bg-surface/70 px-3 py-2 text-sm outline-none placeholder:text-faint focus:border-brand/50"
-        />
-        <p id="quick-job-description-help" className="text-xs text-muted">Use this for sites the evaluator can’t read. Pasted text is used for scoring and saved with “Add to pipeline”.</p>
+      {/* Both panels stay mounted (hidden, not removed) so switching tabs
+          keeps what was typed and never drops an in-flight save. */}
+      <div role="tabpanel" id={`${tabsId}-panel-link`} aria-labelledby={`${tabsId}-tab-link`} hidden={tab !== "link"}>
+        {captureTitle !== null && <p className="mb-2 text-sm font-medium text-foreground">{captureTitle || "Advert from Copilot"}</p>}
+        <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50">
+          <Sparkles className="size-4 shrink-0 text-brand-text/70" />
+          <input
+            aria-label="Job posting URL"
+            disabled={running}
+            value={url}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              if (hint) say("");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !capturing) run();
+            }}
+            placeholder="Paste a job URL to evaluate…"
+            // Read-only while a capture is in flight: its success clears both
+            // fields, which would otherwise erase a posting typed meanwhile.
+            readOnly={capturing}
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
+          />
+          <button
+            type="button"
+            onClick={capture}
+            disabled={capturing || running}
+            title="Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
+          >
+            {capturing ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+            <span className="max-sm:sr-only">Add to pipeline</span>
+          </button>
+          <button
+            type="button"
+            onClick={run}
+            disabled={running || capturing}
+            className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-50"
+          >
+            Evaluate
+          </button>
+        </div>
+        <div className="mt-3 max-w-xl">
+          <label htmlFor="quick-job-description" className="text-sm font-medium text-foreground">Job description <span className="font-normal text-muted">(optional with a URL)</span></label>
+          <textarea
+            id="quick-job-description"
+            aria-describedby="quick-job-description-help"
+            disabled={running}
+            value={description}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              if (hint) say("");
+            }}
+            rows={4}
+            placeholder="Paste the full job description here…"
+            readOnly={capturing}
+            className="mt-1.5 w-full resize-y rounded-xl border border-border bg-surface/70 px-3 py-2 text-sm outline-none placeholder:text-faint focus:border-brand/50"
+          />
+          <p id="quick-job-description-help" className="text-xs text-muted">Use this for sites the evaluator can’t read. Pasted text is used for scoring and saved with “Add to pipeline”.</p>
+        </div>
+        {captureTitle !== null && <button type="button" onClick={saveCapture} disabled={running || saving || !url.trim() || !description.trim()} className="mt-2 rounded-lg border border-border px-3 py-1.5 text-sm text-foreground disabled:opacity-50">{saving ? "Saving…" : "Save to Pipeline"}</button>}
       </div>
-      {captureTitle !== null && <button type="button" onClick={saveCapture} disabled={running || saving || !url.trim() || !description.trim()} className="mt-2 rounded-lg border border-border px-3 py-1.5 text-sm text-foreground disabled:opacity-50">{saving ? "Saving…" : "Save to Pipeline"}</button>}
+      <div role="tabpanel" id={`${tabsId}-panel-paste`} aria-labelledby={`${tabsId}-tab-paste`} hidden={tab !== "paste"}>
+        <PasteJobForm evaluationSections={sections} />
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
         <CostBadge kind="spend" size="xs" />
         <span className="text-xs text-faint">Evaluation runs on your own AI — your key, your machine.</span>
