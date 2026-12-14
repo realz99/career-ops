@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { parsePdfManifestRows } from "./apply/cv-selection.mjs";
 import { inlineDisposition } from "./content-disposition.mjs";
+import { decodeId, encodeId } from "./document-id.mjs";
 import { presentDocument } from "./document-title.mjs";
 
 export type DocumentKind = "cv" | "cover" | "unknown";
@@ -81,6 +82,11 @@ export function discoverDocuments(opts: DiscoverOptions): DiscoveredDocument[] {
   for (const filename of entries) {
     if (!filename.toLowerCase().endsWith(".pdf")) continue;
 
+    // An over-budget render leaves `{name}.overflow[-N].pdf` beside the file it
+    // could not deliver (generate-pdf.mjs). It is a draft, never a role's CV,
+    // so it is not a document: listing it offered a rejected draft as a choice.
+    if (/\.overflow(-\d+)?\.pdf$/i.test(filename)) continue;
+
     const absPath = path.resolve(outputDir, filename);
 
     // 2. Clarify symlink policy: Reject symlinks outright (internal and external)
@@ -150,17 +156,9 @@ export function discoverDocuments(opts: DiscoverOptions): DiscoveredDocument[] {
   return results;
 }
 
-export function encodeId(filename: string): string {
-  return Buffer.from(filename).toString("base64url");
-}
-
-export function decodeId(id: string): string {
-  try {
-    return Buffer.from(id, "base64url").toString("utf-8");
-  } catch {
-    return "";
-  }
-}
+// One id format, shared with the Copilot file list: a second base64url encoder
+// is how two lists stop agreeing on which file an id names.
+export { encodeId, decodeId } from "./document-id.mjs";
 
 export async function handleDocumentsRequest(
   req: Request,

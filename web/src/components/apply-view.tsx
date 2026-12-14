@@ -218,6 +218,22 @@ export function ApplyView() {
             ))}
           </div>
 
+          <p className={`mt-2 text-xs ${a.saveState === "error" ? "text-amber-600" : "text-faint"}`}>
+            {a.n ? (
+              a.saveState === "error"
+                ? `Couldn't save answers to job #${a.n}. The report may have moved or become unreadable.`
+                : a.saveState === "saved"
+                  ? `Answers saved to job #${a.n}. They appear under Application answers on its apply page.`
+                  : a.saveState === "pending"
+                    ? `Answers changed — saving to job #${a.n}…`
+                    : a.saveState === "saving"
+                      ? `Saving answers to job #${a.n}…`
+                      : `Answers save to job #${a.n} as you type.`
+            ) : (
+              "Open this form from a job to save your answers."
+            )}
+          </p>
+
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <button
               onClick={a.fill}
@@ -354,13 +370,21 @@ function ApplyExitBar() {
     return (
       <div className="co-rise mt-8 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 backdrop-blur-sm">
         <p className="text-sm font-medium text-foreground">Leave this application?</p>
-        <p className="mt-1 text-xs text-muted">Your drafted answers live only on this page. Going back discards them and closes the form.</p>
+        <p className="mt-1 text-xs text-muted">
+          {a.n && a.saveState === "error"
+            ? `The last answers could not be saved to job #${a.n}. Leaving now may lose them.`
+            : a.n && (a.saveState === "pending" || a.saveState === "saving")
+              ? `Answers are still being saved to job #${a.n}. Leaving now may lose the last edit.`
+              : a.n
+                ? `Your answers are saved to job #${a.n}. Leaving closes the form; you can reopen it from the job.`
+                : "This form was not opened from a job, so leaving discards these answers and closes the form."}
+        </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             onClick={leave}
             className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-600 max-sm:min-h-[44px]"
           >
-            <ArrowLeft className="size-3.5" /> Leave and discard
+            <ArrowLeft className="size-3.5" /> {a.n && a.saveState === "saved" ? "Leave" : "Leave and discard"}
           </button>
           <button
             onClick={() => setConfirming(false)}

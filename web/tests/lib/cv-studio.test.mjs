@@ -4,7 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseBlocks, renderBlocks, htmlText } from "../../src/lib/cv-studio/html-blocks.mjs";
-import { parseBaseCv } from "../../src/lib/cv-studio/base-cv.mjs";
+import { parseBaseCv, reportBaseDocument, reportBasePath } from "../../src/lib/cv-studio/base-cv.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as cvMarkdown from "../../../lib/cv-markdown.mjs";
 import {
   alignBullets,
@@ -14,6 +17,7 @@ import {
   parseEdits,
   applyRecordedEdit,
   isStudioUndoKey,
+  migrateStudioEdits,
   pushUndo,
   resolveStudio,
   restoredId,
@@ -22,6 +26,28 @@ import {
   UNDO_LIMIT,
   wordDiff,
 } from "../../src/lib/cv-studio/studio.mjs";
+
+test("a report-specific Studio base is used when present, with cv.md as the fallback", () => {
+  const root = mkdtempSync(join(tmpdir(), "cv-studio-base-"));
+  try {
+    const cv = join(root, "cv.md");
+    writeFileSync(cv, "# CV\n");
+    assert.equal(reportBasePath(root, "42"), cv);
+    assert.equal(reportBaseDocument(root, "42"), null, "a report on the cv.md fallback has no base document of its own");
+
+    const dir = join(root, ".career-ops-web", "cv-studio");
+    mkdirSync(dir, { recursive: true });
+    const base = join(dir, "042-base.md");
+    writeFileSync(base, "# BA CV\n");
+    assert.equal(reportBasePath(root, "42"), base);
+    assert.equal(reportBaseDocument(root, "42"), base, "the tracker row finds the padded base file");
+    assert.equal(reportBaseDocument(root, "042"), base, "the padded report number finds the same base file");
+    assert.equal(reportBasePath(root, "43"), cv);
+    assert.equal(reportBaseDocument(root, "43"), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const HTML = `<html><head><style>.page{}</style></head><body><div class="page">
   <div class="header"><h1>Jordan Rivera</h1></div>
@@ -99,6 +125,23 @@ test("parseBlocks reads sections, entries, and bullets with stable ids", () => {
     ],
   );
   assert.equal(sections[2].items[0].bullets[1].text, "Designed fraud pipeline on Kafka & Flink");
+});
+
+test("parseBlocks recognises the Service Desk projects and certifications sections", () => {
+  const serviceDesk = `<div class="section">
+    <div class="section-title">SELECTED SERVICE IMPROVEMENTS</div>
+    <div class="improvements">
+      <div class="project"><span class="project-title">Tracked client actions</span><ul><li>Brought actions into one tracker.</li></ul></div>
+    </div>
+  </div>
+  <div class="section">
+    <div class="section-title">CERTIFICATIONS</div>
+    <div class="cert-item"><span class="cert-title">ITIL Foundation</span><span class="cert-year">2016</span></div>
+  </div>`;
+  assert.deepEqual(
+    parseBlocks(serviceDesk).sections.map((s) => [s.kind, s.items.map((i) => i.label)]),
+    [["projects", ["Tracked client actions"]], ["certifications", ["ITIL Foundation"]]],
+  );
 });
 
 test("rendering with no edits returns the tailored HTML byte for byte", () => {
@@ -383,6 +426,197 @@ test("edits saved against another version of the CV are dropped, not misapplied"
   assert.deepEqual(parseEdits(saved, "new"), { edits: emptyEdits("new"), stale: true });
   assert.deepEqual(parseEdits(saved, "old").edits.hidden, ["s2i0b0"]);
   assert.deepEqual(parseEdits({ v: 1, sourceHash: "old", use: { a: { kind: "custom" }, b: { kind: "base" } } }, "old").edits.use, { b: { kind: "base" } });
+});
+
+test("an inserted role is saved in the edit model, rendered after its job, and counted in coverage", () => {
+  const { tree, doc } = studio();
+  const role = {
+    id: "added-evaluation-lead",
+    sectionId: "s2",
+    after: "s2i0",
+    company: "TechFin Corp",
+    role: "Evaluation Lead",
+    period: "2020-2024",
+    bullets: ["Developed evaluation frameworks for delivery programmes and assessed adoption."],
+    keywords: ["on-call"],
+  };
+  const edits = studioReducer(emptyEdits("h1"), { type: "addRole", role }, doc);
+  assert.deepEqual(edits.addedRoles, [role]);
+
+  const { view, added, roles, coverage } = resolveStudio(doc, edits);
+  assert.deepEqual(roles, { s2: [role] });
+  assert.deepEqual(coverage, { present: ["MLOps", "Kubernetes", "Python", "Kafka", "on-call"], missing: [], pct: 100 });
+
+  const html = renderBlocks(tree, view, { added, roles });
+  const parsed = parseBlocks(html);
+  const experience = parsed.sections[2].items;
+  assert.equal(experience.length, 3);
+  assert.equal(experience[1].label, "TechFin Corp");
+  assert.equal(experience[1].role, "Evaluation Lead");
+  assert.equal(experience[1].period, "2020-2024");
+  assert.deepEqual(experience[1].bullets.map((bullet) => bullet.text), ["Developed evaluation frameworks for delivery programmes and assessed adoption."]);
+
+  const removed = studioReducer(edits, { type: "removeRole", id: role.id }, doc);
+  assert.deepEqual(removed.addedRoles, []);
+  assert.equal(studioReducer(removed, { type: "removeRole", id: "missing" }, doc), removed);
+});
+
+test("an inserted role that repeats an existing job folds into that job instead of duplicating it", () => {
+  const html = `<html><body><div class="section"><div class="section-title">Work Experience</div><div class="job"><div class="job-header"><span class="job-company">Rhics IT Management Consultancy</span><span class="job-period">March 2020 - Present</span></div><div class="job-role">Senior Business Analyst</div><ul><li>Ran discovery</li></ul></div></div></body></html>`;
+  const tree = parseBlocks(html);
+  const role = {
+    id: "coverage-0-duplicate",
+    sectionId: "s0",
+    after: "s0i0",
+    company: "Rhics IT Management Consultancy",
+    role: "Senior Business Analyst",
+    period: "March 2020 - Present",
+    bullets: ["Reported service performance for the platform team."],
+  };
+  const parsed = parseBlocks(renderBlocks(tree, { hidden: new Set(), order: {}, text: {} }, { roles: { s0: [role] } }));
+  const experience = parsed.sections[0].items;
+
+  assert.equal(experience.length, 1, "the repeated job is not a second block");
+  assert.deepEqual(experience[0].bullets.map((bullet) => bullet.text), ["Ran discovery", "Reported service performance for the platform team."]);
+});
+
+test("two repeated coverage roles fold into one job without restating its tasks", () => {
+  const html = `<html><body><div class="section"><div class="section-title">Work Experience</div><div class="job"><div class="job-header"><span class="job-company">Rhics IT Management Consultancy</span><span class="job-period">March 2020 - Present</span></div><div class="job-role">Senior Business Analyst</div><ul><li>Used Python, SQL and Excel to investigate data-quality issues and analyse large datasets.</li><li>Prepared requirements and process flows for milestone reviews.</li></ul></div></div></body></html>`;
+  const tree = parseBlocks(html);
+  const roles = {
+    s0: [
+      {
+        id: "coverage-0-duplicate",
+        sectionId: "s0",
+        after: "s0i0",
+        company: "Rhics IT Management Consultancy",
+        role: "Senior Business Analyst",
+        period: "March 2020 - Present",
+        bullets: [
+          "Used Python, SQL and Excel to investigate data-quality issues and analyse large datasets.",
+          "Carried out cyber security tasks for client work and applied information-assurance controls.",
+        ],
+      },
+      {
+        id: "coverage-1-duplicate",
+        sectionId: "s0",
+        after: "s0i0",
+        company: "Rhics IT Management Consultancy",
+        role: "Senior Business Analyst",
+        period: "March 2020 - Present",
+        bullets: [
+          "Prepared requirements and process flows for milestone reviews and sign-off.",
+          "Carried out cyber security tasks for client work and applied information-assurance controls.",
+        ],
+      },
+    ],
+  };
+  const parsed = parseBlocks(renderBlocks(tree, { hidden: new Set(), order: {}, text: {} }, { roles }));
+  const experience = parsed.sections[0].items;
+
+  assert.equal(experience.length, 1, "both repeated jobs fold into the one real block");
+  const bullets = experience[0].bullets.map((bullet) => bullet.text);
+  assert.equal(bullets.length, 3, "only the genuinely new task is appended; paraphrases and repeats are not");
+  assert.equal(bullets.filter((text) => /data-quality issues/i.test(text)).length, 1);
+  assert.equal(bullets.filter((text) => /cyber security tasks/i.test(text)).length, 1);
+});
+
+test("an inserted role escapes HTML and stays out of coverage when its section is hidden", () => {
+  const { tree, doc } = studio();
+  const role = {
+    id: "added-escaped",
+    sectionId: "s2",
+    after: "s2i0",
+    company: "TechFin <script> Corp",
+    role: "Evaluation & Research Lead",
+    period: "2020-2024",
+    bullets: ["Assessed <b>adoption</b> and benefits realisation."],
+    keywords: ["on-call"],
+  };
+  let edits = studioReducer(emptyEdits("h1"), { type: "addRole", role }, doc);
+  let resolved = resolveStudio(doc, edits);
+  const html = renderBlocks(tree, resolved.view, { added: resolved.added, roles: resolved.roles });
+  assert.equal(html.includes("<script>"), false);
+  assert.match(html, /TechFin &lt;script&gt; Corp/);
+  assert.match(html, /Evaluation &amp; Research Lead/);
+  assert.match(html, /Assessed &lt;b&gt;adoption&lt;\/b&gt; and benefits realisation\./);
+
+  edits = studioReducer(edits, { type: "toggle", id: "s2" }, doc);
+  resolved = resolveStudio(doc, edits);
+  assert.deepEqual(resolved.roles, {});
+  assert.deepEqual(resolved.coverage.missing, ["Python", "Kafka", "on-call"]);
+});
+
+test("a role after a hidden job stays in the rendered CV instead of vanishing", () => {
+  const { tree, doc } = studio();
+  const role = {
+    id: "added-after-hidden",
+    sectionId: "s2",
+    after: "s2i0",
+    company: "TechFin Corp",
+    role: "Evaluation Lead",
+    period: "2020-2024",
+    bullets: ["Developed evaluation frameworks for delivery programmes."],
+    keywords: ["on-call"],
+  };
+  const edits = studioReducer(emptyEdits("h1"), { type: "addRole", role }, doc);
+  const hidden = studioReducer(edits, { type: "toggle", id: "s2i0" }, doc);
+  const resolved = resolveStudio(doc, hidden);
+  assert.equal(resolved.view.hidden.has("s2i0"), true);
+  assert.deepEqual(resolved.roles, { s2: [role] });
+  assert.equal(resolved.coverage.present.includes("on-call"), true);
+  const parsed = parseBlocks(renderBlocks(tree, resolved.view, { added: resolved.added, roles: resolved.roles }));
+  const experience = parsed.sections[2].items;
+  assert.equal(experience.length, 2);
+  assert.equal(experience[0].label, "DataStartup Inc");
+  assert.equal(experience[1].label, "TechFin Corp");
+  assert.equal(experience[1].role, "Evaluation Lead");
+});
+
+test("parseEdits keeps valid inserted roles, drops malformed ones, and defaults the list", () => {
+  const raw = {
+    ...emptyEdits("h1"),
+    addedRoles: [
+      { id: "r1", sectionId: "s2", after: "s2i0", company: "Example", role: "Analyst", period: "2020", bullets: ["Did work"], keywords: ["SQL"] },
+      { id: "r1", sectionId: "s2", company: "Duplicate", role: "Analyst" },
+      { id: "r3", sectionId: "s2", company: "", role: "Missing employer" },
+      { id: "r4", sectionId: "s2", company: "Example", role: "Analyst", bullets: ["ok", 7, ""] },
+      { id: "r5", sectionId: "s2", company: "Example", role: "No tasks" },
+    ],
+  };
+  const { edits } = parseEdits(raw, "h1");
+  assert.deepEqual(edits.addedRoles.map((role) => role.id), ["r1", "r4"]);
+  assert.deepEqual(edits.addedRoles[1].bullets, ["ok"]);
+  assert.deepEqual(parseEdits({ v: 1, sourceHash: "h1" }, "h1").edits.addedRoles, []);
+});
+
+test("saved edits recover onto surviving ids after a CV regeneration", () => {
+  const { doc } = studio();
+  const old = {
+    ...emptyEdits("old-hash"),
+    use: {
+      s2i0b0: { kind: "custom", text: "Coordinate recovered delivery work.", keywords: ["MLOps"] },
+      gone: { kind: "custom", text: "This anchor no longer exists.", keywords: [] },
+    },
+    hidden: ["s2i0b1", "gone"],
+    addedRoles: [{
+      id: "recovered-role",
+      sectionId: "s2",
+      after: "s2i0",
+      company: "TechFin Corp",
+      role: "Delivery Lead",
+      period: "2020-2024",
+      bullets: ["Led delivery work.", "Assessed delivery work."],
+      keywords: ["MLOps"],
+    }],
+  };
+  const migrated = migrateStudioEdits(old, doc);
+  assert.equal(migrated.sourceHash, "h1");
+  assert.deepEqual(Object.keys(migrated.use), ["s2i0b0"]);
+  assert.deepEqual(migrated.hidden, ["s2i0b1"]);
+  assert.equal(migrated.addedRoles.length, 1);
+  assert.equal(migrated.addedRoles[0].id, "recovered-role");
+  assert.equal(migrateStudioEdits({ ...old, use: {}, hidden: [], addedRoles: [] }, doc), null);
 });
 
 test("wordDiff marks removed and inserted words and keeps a space between the runs", () => {

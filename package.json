@@ -90,6 +90,8 @@
     "openai:tailor": "node openai-tailor.mjs",
     "eval:golden": "node eval-golden.mjs",
     "star": "node match-star.mjs",
+    "role-library": "node role-library.mjs",
+    "role-retrieval": "node role-retrieval.mjs",
     "archive": "node archive-posting.mjs",
     "prepare:application": "node prepare-application.mjs",
     "application:init": "node application-artifacts.mjs --init",

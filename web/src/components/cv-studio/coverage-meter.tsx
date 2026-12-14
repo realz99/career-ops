@@ -1,6 +1,6 @@
 import { cn } from "@/lib/cn";
 import { coverageBand } from "@/lib/keyword-coverage.mjs";
-import { Sparkles } from "lucide-react";
+import { BookOpen } from "lucide-react";
 
 export function CoverageMeter({ coverage, dropped, onImprove, improving, saving }: { coverage: { present: string[]; missing: string[]; pct: number | null }; dropped: string[]; onImprove: () => void; improving: boolean; saving: boolean }) {
   const total = coverage.present.length + coverage.missing.length;
@@ -34,10 +34,10 @@ export function CoverageMeter({ coverage, dropped, onImprove, improving, saving 
             disabled={improving || saving}
             className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-brand-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 sm:w-auto"
           >
-            <Sparkles className={cn("size-4", improving && "animate-pulse")} />
-            {improving ? "Maximising ATS score…" : "Maximise ATS score"}
+            <BookOpen className={cn("size-4", improving && "animate-pulse")} />
+            {improving ? "Checking Role library…" : "Review ATS wording"}
           </button>
-          <p>One click adds logically relevant JD tasks to your most recent roles, validates them, saves the PDF and refreshes the verdict.</p>
+          <p>One click checks the missing terms against your Role library. It adds nothing by itself: use an entry only where it describes work you actually did.</p>
         </div>
       )}
     </section>

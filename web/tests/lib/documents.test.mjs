@@ -489,3 +489,17 @@ test("Manifest read error wraps original error in cause when not ENOENT", () => 
     cleanup();
   }
 });
+
+test("an over-budget .overflow draft is not a document", () => {
+  const { root, outputDir, manifestPath, isRegularContainedFile, cleanup } = setupTestEnv();
+  try {
+    fs.writeFileSync(path.join(outputDir, "cv-jane-doe-006-acme-2026-06-01.pdf"), "fake pdf");
+    fs.writeFileSync(path.join(outputDir, "cv-jane-doe-006-acme-2026-06-01.overflow.pdf"), "fake pdf");
+    fs.writeFileSync(path.join(outputDir, "cv-jane-doe-006-acme-2026-06-01.overflow-2.pdf"), "fake pdf");
+    const names = discoverDocuments({ outputDir, manifestPath, workspaceRoot: root, isRegularContainedFile })
+      .map((doc) => doc.filename);
+    assert.deepEqual(names, ["cv-jane-doe-006-acme-2026-06-01.pdf"]);
+  } finally {
+    cleanup();
+  }
+});

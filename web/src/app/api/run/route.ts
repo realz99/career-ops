@@ -10,6 +10,7 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from
 import { localISODate } from "@/lib/followups";
 import { accumulateTokens, createAgentTextJoiner, isFatalGenericStderr, killMsForKind, noOutputError, timeoutMessage } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
+import { cosSessionSignal, cosTokensForRun } from "@/lib/cos-usage.mjs";
 import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, readLanguageConfig } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
@@ -18,13 +19,17 @@ import { renderAndMarkPdf, writeCvHtml, pdfRunOutcome } from "@/lib/pdf-render.m
 import { materializeTailoredCv, withSharedPdfPath } from "@/lib/cv-from-json.mjs";
 import { trimCvPayload } from "@/lib/cv-trim.mjs";
 import { saveBuiltCv } from "@/lib/pdf-run-save.mjs";
+import { retrieveRoleBriefing, writeRoleBriefing } from "@/lib/role-briefing.mjs";
+import { confirmationPath } from "@/lib/confirmation-path.mjs";
+import { reportBaseDocument } from "@/lib/cv-studio/base-cv.mjs";
 import { createCvEnvelopeFilter } from "@/lib/cv-envelope.mjs";
 import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
+import { postingUrlFromJdText } from "@/lib/posting-url-from-jd.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
 import { CSJ_PASTE_MESSAGE, prepareCsjPosting } from "@/lib/csj-posting";
-import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
+import { isLocalInput, isWorkerReadLocalCapture, matchingCaptureRef, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -38,7 +43,8 @@ import { createRunFinalizer } from "@/lib/run-finalizer.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { writeEvaluationInstructions } from "@/lib/evaluation-instructions-file.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
-import { parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
+import { evaluationReportTemplate, evaluationScoringInstructions, machineSummarySchema, parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
+import { promptBudgetError } from "@/lib/prompt-budget.mjs";
 import { parseEvaluationPosting } from "@/lib/evaluation-posting.mjs";
 import { readRoleContext, savedPosting } from "@/lib/role-context";
 import { createPostingKeeper } from "@/lib/posting-keeper.mjs";
@@ -161,7 +167,9 @@ export async function POST(req: Request) {
     });
   }
   userRootOk = true;
-  if (kind === "evaluate" && jobDescription && !isLocalInput(input) && !reevaluate) await keeper.keepText(input, jobDescription);
+  const pastedCapture = kind === "evaluate" && jobDescription && !isLocalInput(input) && !reevaluate
+    ? await keeper.keepText(input, jobDescription)
+    : null;
   const resolved = resolveCliOrFallback(requestedCliId);
   if (!resolved) {
     return new Response(JSON.stringify(cliUnavailableError(requestedCliId)), {
@@ -212,6 +220,7 @@ export async function POST(req: Request) {
   // Assemble selected canonical instructions before any extraction or model call.
   // Omitted work never becomes part of the worker's evaluation instructions.
   let evaluationInstructions: string | null = null;
+  const cosEvaluation = kind === "evaluate" && cliId === "cos";
   if (evaluation?.ok && !evaluation.full) {
     try {
       // modes/ and batch/ are system files: they live in the code checkout.
@@ -222,6 +231,7 @@ export async function POST(req: Request) {
         shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/_shared.md"), "utf8"),
         batch: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "batch/batch-prompt.md"), "utf8"),
         sections: evaluation.sections,
+        hasUrl: !jobDescription && !isLocalInput(input),
       });
     } catch (error) {
       console.error("[career-ops] Failed to load focused evaluation instructions:", error);
@@ -330,6 +340,37 @@ export async function POST(req: Request) {
   const pageFormat: PageFormatSetting | undefined = dataRoot
     ? await readPageFormatSetting(codeRoot, getProfilePath(dataRoot))
     : undefined;
+
+  // Retrieval for this application: the handful of documented roles that fit
+  // the vacancy, ranked offline with BM25 over data/role-library (kept in sync
+  // with the JOB ROLES folder by `role-library.mjs --import-dir`). The briefing
+  // goes into the tailoring prompt, and the same text is written as a fact-gate
+  // source so the documented tasks the CV adopts are checked against the entry
+  // they came from rather than rejected as new claims. A failure here is a
+  // degraded prompt, never a failed run: the CV still tailors from cv.md.
+  let roleBriefing = "";
+  let jobTitle = "";
+  let roleBriefingSource: string | null = null;
+  let confirmedTaskSource: string | null = null;
+  if (dataRoot && pdfPaths) {
+    // The confirmation file is prompt evidence in step 1a whether or not role
+    // retrieval succeeds, so its fact-gate source must not depend on that try.
+    const confirmed = confirmationPath(dataRoot, pdfPaths.reportNum);
+    if (fs.existsSync(confirmed)) confirmedTaskSource = confirmed;
+    try {
+      const briefing = await retrieveRoleBriefing({
+        reportFile: path.resolve(dataRoot, pdfPaths.reportFile),
+        dataRoot,
+        coreRoot: codeRoot,
+      });
+      roleBriefing = briefing.text;
+      jobTitle = briefing.title;
+      roleBriefingSource = writeRoleBriefing({ dataRoot, reportNum: pdfPaths.reportNum, text: briefing.text });
+      if (briefing.errors.length) console.warn(`role retrieval: ${briefing.errors.slice(0, 3).join('; ')}`);
+    } catch (error) {
+      console.warn(`role retrieval skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   // Hold the tracker guard through evaluation persistence / PDF marking. Build
   // the prompt inside the same try so preparation failures release it too. It is
   // taken before the JD prefetch, so a row delete cannot land in that window.
@@ -346,7 +387,16 @@ export async function POST(req: Request) {
   }
   const writeToken = kind === "evaluate" || kind === "pdf" ? acquireTrackerWrite() : null;
   let child;
-  let instructionFile: ReturnType<typeof writeEvaluationInstructions> | undefined;
+  const instructionFiles: ReturnType<typeof writeEvaluationInstructions>[] = [];
+  const cleanupInstructions = () => instructionFiles.forEach((file) => file.cleanup());
+  // Long canonical sections stay verbatim in the worker's data root. Keep the
+  // smaller sections inline so CoS never needs to read the entire mode file.
+  const compactExcerpt = (text: string) => {
+    if (text.length <= 8_000) return text;
+    const file = writeEvaluationInstructions(userData, text);
+    instructionFiles.push(file);
+    return `Read ${JSON.stringify(file.file)} in small contiguous chunks through the end and follow the complete excerpt at this point in the instructions.`;
+  };
   let spill: ReturnType<typeof spillOversizedPrompt> | undefined;
   try {
     // Read the JD here, not in the worker: WebFetch drops script content, so a
@@ -396,13 +446,51 @@ export async function POST(req: Request) {
     }
     const prefetchedJd = prefetch?.text ?? null;
     const closedEvidence = prefetch?.closedEvidence ?? null;
-    if (evaluationInstructions) {
-      instructionFile = writeEvaluationInstructions(careerOpsRoot(), evaluationInstructions);
+    const pastedCaptureRef = cosEvaluation && pastedCapture && jobDescription && pastedJd
+      ? matchingCaptureRef(userData, pastedCapture, jobDescription, pastedJd)
+      : null;
+    // Prepare the selected CoS excerpts once the posting source is known.
+    if (cosEvaluation && evaluationInstructions) {
+      const knownPosting = localJd?.ok || pastedJd || prefetchedJd || closedEvidence;
+      try {
+        evaluationInstructions = selectedEvaluationInstructions({
+          mode: fs.readFileSync(/* turbopackIgnore: true */ requiredPath, "utf8"),
+          canonicalMode: fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "modes/oferta.md"), "utf8"),
+          shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "modes/_shared.md"), "utf8"),
+          batch: fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "batch/batch-prompt.md"), "utf8"),
+          sections: evaluation?.sections ?? [],
+          ...(knownPosting ? { hasUrl: false } : {}),
+        }, compactExcerpt);
+      } catch (error) {
+        throw new Error(`Could not prepare CoS evaluation instructions: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else if (evaluationInstructions) {
+      const file = writeEvaluationInstructions(userData, evaluationInstructions);
+      instructionFiles.push(file);
+      evaluationInstructions = file.reference;
     }
+    let machineSummaryText = "";
+    let evaluationScoringText = "";
+    let evaluationReportText = "";
+    let evalModeLines = 0;
+    if (kind === "evaluate" && !evaluationInstructions) {
+      const batchText = fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "batch/batch-prompt.md"), "utf8");
+      machineSummaryText = machineSummarySchema(batchText) ?? "";
+      evaluationScoringText = evaluationScoringInstructions({
+        shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "modes/_shared.md"), "utf8"),
+        batch: batchText,
+      }) ?? "";
+      evaluationReportText = evaluationReportTemplate(fs.readFileSync(/* turbopackIgnore: true */ path.join(codeRoot, "modes/oferta.md"), "utf8"), cosEvaluation ? compactExcerpt : undefined) ?? "";
+      const modeText = fs.readFileSync(/* turbopackIgnore: true */ requiredPath, "utf8");
+      // Match wc -l: a trailing newline does not start another line. CoS gets
+      // only the canonical excerpts because its connector truncates the full mode.
+      evalModeLines = cosEvaluation ? 0 : modeText.split(/\r?\n/).length - (modeText.endsWith("\n") ? 1 : 0);
+    }
+    const reportBase = pdfPaths ? reportBaseDocument(careerOpsRoot(), pdfPaths.reportNum) : null;
     const prompt = buildPrompt({
       kind,
       input,
-      memory: readMemory(),
+      memory: cosEvaluation ? null : readMemory(),
       today,
       postedAt,
       lang,
@@ -412,15 +500,46 @@ export async function POST(req: Request) {
       // The worker's cwd is the data root; modes, templates and scripts live in the checkout.
       codeRoot,
       reportFile: pdfPaths?.reportFile ?? (coverRequest?.ok ? coverRequest.reportFile : undefined),
+      // The report filename is canonical; the application selector can differ.
+      reportNum: pdfPaths?.reportNum,
+      // A report can use its own base history instead of campaign cv.md.
+      reportBase: reportBase ? path.relative(careerOpsRoot(), reportBase) : null,
       coverBrief: coverRequest?.ok ? coverRequest.brief : undefined,
       profile: profileRef(careerOpsRoot()),
-      evaluationInstructions: instructionFile?.reference,
+      machineSummarySchema: machineSummaryText,
+      evalModeLines,
+      evaluationScoringInstructions: evaluationScoringText,
+      evaluationReportTemplate: evaluationReportText,
+      evaluationInstructions,
       prefetchedJd,
-      pastedJd,
+      pastedJd: pastedCaptureRef ? null : pastedJd,
+      pastedCaptureRef,
       closedEvidence,
       candidateContext,
-      localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
+      // CoS's full prompt is kept under 64,000 characters by having the worker
+      // read the saved JD from disk instead of embedding it again. The route
+      // still keeps localJd.text for the report's inbox URL and persistence.
+      localJd: localJd?.ok ? { reference: localJd.reference, text: cosEvaluation ? "" : localJd.text } : null,
+      roleBriefing,
+      jobTitle,
     });
+
+    // CoS rejects a message over its control API's cap before any model turn.
+    // Fail here with a useful message rather than surfacing its HTTP 400. This
+    // is checked for every action whose CLI declares a cap, not just Evaluate.
+    const budgetError = promptBudgetError({
+      prompt,
+      maxPromptChars: spec.maxPromptChars,
+      label: kind === "evaluate" ? "evaluation" : kind,
+      name: spec.name,
+      focused: Boolean(evaluationInstructions),
+      hasJobDescription: Boolean(jobDescription),
+    });
+    if (budgetError) {
+      cleanupInstructions();
+      if (writeToken !== null) releaseTrackerWrite(writeToken);
+      return Response.json({ error: budgetError }, { status: 422 });
+    }
 
     const isClaude = cliId === "claude";
     // Which tools each kind gets, and the whole claude argv, live in
@@ -444,25 +563,36 @@ export async function POST(req: Request) {
     // command-line limit (ENAMETOOLONG on Windows). Every kind that reaches here
     // can Read (see TOOL_SCOPES), so an oversized prompt goes to a file under the
     // data root and argv carries a pointer to it. Prompts that fit are untouched.
-    spill = spillOversizedPrompt({
-      prompt,
-      buildArgs,
-      binPath,
-      fencing: { cliId, capabilities },
-      root: careerOpsRoot(),
-    });
+    // CoS evaluation is the exception: its prompt travels on stdin, so writing a
+    // sensitive spill file nothing will read would be pointless.
+    if (!cosEvaluation) {
+      spill = spillOversizedPrompt({
+        prompt,
+        buildArgs,
+        binPath,
+        fencing: { cliId, capabilities },
+        root: careerOpsRoot(),
+      });
+    }
+    // CoS reads its prompt from stdin when argv carries only `-p`. This keeps a
+    // full evaluation prompt (canonical instructions + JD) off the kernel's
+    // 128 KiB per-argument limit and avoids spilling it back to a large file
+    // read, which is the failure this path exists to prevent.
+    const cosStdinPrompt = cosEvaluation ? prompt : undefined;
+    const spilledArgs = spill ? spill.args : ["-p"];
     child = spawnHeadlessCli(
       binPath,
-      spill.args,
+      cosEvaluation ? ["-p"] : spilledArgs,
       { cwd: careerOpsRoot(), env: process.env },
       { cliId, capabilities },
+      cosStdinPrompt,
     );
     runActivity = beginActiveRun({ root: careerOpsRoot(), runId, kind });
     workerStarted = true;
-    if (instructionFile) child.once("close", instructionFile.cleanup);
-    if (spill.cleanup) child.once("close", spill.cleanup);
+    if (instructionFiles.length) child.once("close", cleanupInstructions);
+    if (spill?.cleanup) child.once("close", spill.cleanup);
   } catch (e) {
-    instructionFile?.cleanup();
+    cleanupInstructions();
     spill?.cleanup?.();
     // Fencing refuses an argv that contradicts the capability record, so nothing
     // spawned and the stream below — which owns finishRun — is never
@@ -578,6 +708,13 @@ export async function POST(req: Request) {
       };
       let lastTokens = 0; // per-run token cost from the CLI's structured usage event (#6) — local only
       let lastCostUsd: number | null = null;
+      // CoS has no structured usage event. Its wrapper names the control-API
+      // session on stderr, so remember that and read the estimate on close.
+      let cosSession: { sessionId: string | null; prefix: string | null } = { sessionId: null, prefix: null };
+      const noteCosSession = (line: string) => {
+        const signal = cosSessionSignal(line);
+        if (signal) cosSession = { ...cosSession, ...signal };
+      };
       // pdf-mode's agent only tailors content now (rendering moved to the
       // backend, #2172) — but its killMs still has to leave real headroom
       // inside the route's overall maxDuration (800s): the render+mark phase
@@ -707,6 +844,15 @@ export async function POST(req: Request) {
       // newline-terminates before exiting isn't dropped along with the usage event
       // it carries.
       const joinAgentText = createAgentTextJoiner();
+      // Runs before any terminal event in the close handler. A run that already
+      // reported structured tokens keeps them; this is only the CoS gap.
+      const resolveCosTokens = async () => {
+        lastTokens = await cosTokensForRun({
+          cliId: spec.id,
+          currentTokens: lastTokens,
+          session: cosSession,
+        });
+      };
       const processParsedLine = (line: string) => {
         if (!spec.parseEvent) return;
         const ev = spec.parseEvent(line);
@@ -758,6 +904,7 @@ export async function POST(req: Request) {
           const line = stderrBuf.slice(0, nl);
           stderrBuf = stderrBuf.slice(nl + 1);
           flagStderrLine(line);
+          noteCosSession(line);
         }
       });
       // Render + mark-tracker-ready live in pdf-render.mjs (plain, dependency-
@@ -780,6 +927,10 @@ export async function POST(req: Request) {
             markdown,
             url: input,
             jobDescription: jobDescription || undefined,
+            // A local JD's text must NOT be passed as jobDescription: the
+            // report writer treats that as a pasted posting and rewrites the
+            // report. Its header URL is an inbox key only.
+            inboxUrl: localJd?.ok ? postingUrlFromJdText(localJd.text) : undefined,
             today,
             postedAt,
             evaluationSections: evaluation?.ok ? evaluation.sections : undefined,
@@ -814,6 +965,15 @@ export async function POST(req: Request) {
             reportNum: paths.reportNum,
             ats,
             trim,
+            // The report's own base history is evidence for this CV, exactly
+            // as it is in CV Studio: without it, a report tailored from a
+            // different documented history (the 013 BA/PMO base) is checked
+            // against campaign cv.md alone and true bullets false-fail.
+            sources: [
+              roleBriefingSource,
+              confirmedTaskSource,
+              reportBaseDocument(careerOpsRoot(), paths.reportNum),
+            ].filter((source): source is string => Boolean(source)),
           });
           if (result.kind === "render-failed") {
             send({ type: "error", msg: result.error.slice(0, 1500) });
@@ -831,9 +991,13 @@ export async function POST(req: Request) {
       };
 
       child.on("error", (e) => { send({ type: "error", msg: e.message }); close(); });
-      child.on("close", (code) => {
+      child.on("close", async (code) => {
         // A trailing line with no newline would otherwise never be tested.
-        if (stderrBuf) { flagStderrLine(stderrBuf); stderrBuf = ""; }
+        if (stderrBuf) {
+          flagStderrLine(stderrBuf);
+          noteCosSession(stderrBuf);
+          stderrBuf = "";
+        }
         // A disconnected client must not start a new PDF render. Still finish
         // the run here: an enqueue failure closes the transport without calling
         // cancel(), and must not leave the tracker guard held forever.
@@ -861,6 +1025,12 @@ export async function POST(req: Request) {
           processParsedLine(trailing);
         }
         const cleanExit = code === 0; // non-zero OR null (killed/signal) = NOT clean
+        // CoS prints its session id, never a usage event. Read the estimate
+        // before the branches below send done/gated/error. This is best-effort:
+        // a missing control API leaves lastTokens at 0 and changes nothing else.
+        await resolveCosTokens();
+        // cancel() can close the transport while that request is in flight.
+        if (closed) return close();
         // Shared by both honesty gates below — the pdf gate receives it as
         // pdfRunOutcome's noOutputMessage — because a CLI that produced no output at
         // all is the same failure mode whether it was evaluating or tailoring

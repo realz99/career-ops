@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { EVALUATION_OPTIONS, FULL_EVALUATION, parseEvaluationOptions, selectedEvaluationInstructions, instructionSections } from "../../src/lib/evaluation-options.mjs";
+import { EVALUATION_OPTIONS, FULL_EVALUATION, evaluationReportTemplate, evaluationScoringInstructions, machineSummarySchema, parseEvaluationOptions, selectedEvaluationInstructions, instructionSections } from "../../src/lib/evaluation-options.mjs";
 import { buildPrompt } from "../../src/lib/run-prompts.mjs";
 import { parseReportEnvelope } from "../../src/lib/report-envelope.mjs";
 import { estimateRunCost } from "../../src/lib/run-cost-estimate.mjs";
@@ -14,8 +14,67 @@ const source = { mode: read("modes/oferta.md"), canonicalMode: read("modes/ofert
 test("omitting the selection preserves full evaluation; an empty selection means fit only", () => {
   assert.deepEqual(parseEvaluationOptions(undefined), { ok: true, sections: [...FULL_EVALUATION], full: true });
   assert.deepEqual(parseEvaluationOptions([]), { ok: true, sections: [], full: false });
-  assert.equal(selectedEvaluationInstructions({ ...source, sections: [...FULL_EVALUATION] }), null);
+  assert.match(selectedEvaluationInstructions({ ...source, sections: [...FULL_EVALUATION] }), /^COMPLETE OFFICIAL EVALUATION INSTRUCTIONS/);
   assert.deepEqual(parseEvaluationOptions(["interview", "summary", "summary"]).sections, ["summary", "interview"]);
+});
+
+test("a full evaluation can supply the complete canonical instructions without the 97 KB mode read", () => {
+  const instructions = selectedEvaluationInstructions({ ...source, sections: [...FULL_EVALUATION] });
+  for (const term of ["COMPLETE OFFICIAL", "## Block A", "## Block B", "## Block C", "## Block D", "## Block E", "## Block F", "## Block G", "## Cover Letter Draft", "## H) Draft Application Answers", "requirement_importance:", "risk_summary:", "REPORT CONTRACT FOR THE COMPLETE EVALUATION", "# Evaluation: {Company} — {Role}", "## Verdict (lead)", "## Risk Summary", "## Score Evidence", "## Job Description (archived verbatim)"]) {
+    assert.ok(instructions.includes(term), term);
+  }
+  assert.ok(!instructions.includes("USER-SELECTED"));
+  assert.ok(instructions.lastIndexOf("## Machine Summary") > instructions.lastIndexOf("## Job Description"), "Machine Summary must be last");
+  assert.ok(instructions.lastIndexOf("## Verdict (lead)") > instructions.lastIndexOf("## Block G"), "the lead verdict must follow Block G");
+  assert.ok(instructions.length < source.mode.length + source.shared.length + source.batch.length);
+  const prompt = buildPrompt({ kind: "evaluate", input: "https://jobs.example.test/1", today: "2026-12-04", memory: "", evaluationInstructions: instructions, evaluationFull: true });
+  assert.match(prompt, /OFFICIAL career-ops job evaluation/);
+  assert.match(prompt, /complete canonical instructions/);
+  assert.match(prompt, /exactly one complete official report/);
+  assert.doesNotMatch(prompt, /Read .*modes\/oferta\.md/);
+});
+
+test("a full CoS prompt stays under the 64,000-character control-API cap", () => {
+  const schema = machineSummarySchema(source.batch);
+  const scoring = evaluationScoringInstructions(source);
+  const report = evaluationReportTemplate(source.canonicalMode);
+  assert.ok(schema && schema.includes("requirement_importance:"), "the schema body is available");
+  assert.ok(scoring && scoring.includes("Scoring System") && scoring.includes("Global Score"), "the scoring contract is available");
+  assert.ok(report && report.includes("# Evaluation: {Company} — {Role}"), "the report template is available");
+  assert.match(report, /## Verdict \(lead\)/);
+  assert.match(report, /## Risk Summary \(after Block G\)/);
+  const ref = "local:jds/2026-12-03_department-for-transport_it-service-catalogue-manager_6c9717a615d0f8e6.md";
+  const prompt = buildPrompt({
+    kind: "evaluate",
+    input: ref,
+    today: "2026-12-04",
+    memory: "",
+    machineSummarySchema: schema,
+    // The CoS full prompt inlines the complete scoring/report/schema contract
+    // and does not ask the worker to read the 97 KB mode file.
+    evalModeLines: 0,
+    evaluationScoringInstructions: scoring,
+    evaluationReportTemplate: report,
+    localJd: { reference: ref, text: "" },
+  });
+  assert.ok(prompt.length < 64_000, `prompt is ${prompt.length} characters`);
+  assert.match(prompt, /Follow the canonical scoring/);
+  assert.doesNotMatch(prompt, /Read .*modes\/oferta\.md/);
+  assert.match(prompt, /## Scoring System/);
+  assert.match(prompt, /Global Score/);
+  assert.match(prompt, /requirement_importance:/);
+  assert.match(prompt, /# Evaluation: \{Company\} — \{Role\}/);
+  assert.match(prompt, /## Verdict \(lead\)/);
+  assert.match(prompt, /read it in small chunks/);
+  assert.doesNotMatch(prompt, /COMPLETE OFFICIAL EVALUATION INSTRUCTIONS/);
+});
+
+test("the URL liveness gate is omitted when the JD source is already known", () => {
+  const withUrl = selectedEvaluationInstructions({ ...source, sections: [...FULL_EVALUATION], hasUrl: true });
+  const withoutUrl = selectedEvaluationInstructions({ ...source, sections: [...FULL_EVALUATION], hasUrl: false });
+  assert.match(withUrl, /Liveness gate \(URL inputs\)/);
+  assert.doesNotMatch(withoutUrl, /Liveness gate \(URL inputs\)/);
+  assert.ok(withoutUrl.includes("## Verdict (lead)"));
 });
 
 test("malformed selections and invented instructions are rejected", () => {

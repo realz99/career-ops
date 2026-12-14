@@ -25,6 +25,8 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run test:cv-visual` | `playwright.cv.config.mjs` | Visual regression suite for CV templates; canonical run is the Linux container in [CV_VISUAL_TESTING.md](CV_VISUAL_TESTING.md) |
 | `npm run patterns` | `analyze-patterns.mjs` | Analyze tracker outcomes and report patterns |
 | `npm run keyword-match` | `keyword-match.mjs` | Report which keywords from a report the CV actually covers (read-only; never edits the CV) |
+| `npm run role-library` | `role-library.mjs` | Import, validate and match a reference role or task library against a report's keywords (read-only; never writes the CV) |
+| `npm run role-retrieval` | `role-retrieval.mjs` | Rank the documented roles that fit one vacancy with offline BM25 and emit the tailoring briefing (read-only; never writes the CV) |
 | `npm run calibrate` | `calibrate.mjs` | Compare your evaluation scores with recorded outcomes (read-only) |
 | `npm run career-profile` | `career-profile.mjs` | Import CV facts into `data/career-profile.yml` (preview by default; `--review` to save) |
 | `npm run upskill` | `upskill.mjs` | Aggregate skill-gap map from tracked reports (or `--url-text <url\|file>` for a single-JD targeted gap analysis) |
@@ -499,6 +501,39 @@ npm run keyword-match -- reports/001-acme.md --cv output/cv.html
 npm run keyword-match -- reports/001-acme.md --json
 npm run keyword-match -- --self-test
 ```
+
+---
+
+## role-library
+
+Reference role library for polishing a CV against one vacancy. A library is a JSON file of STAR descriptions (situation, task, action, result, one-line bullet, skills) tagged by domain and seniority. Two shapes are accepted: a role library uses `roles`, `domain` and `skills`; a task library uses `tasks`, `function` and may carry `keywords` instead. Both normalise to the same entry. It holds no employer and no date, so an imported entry can never be a claim about your work: this script ranks entries so you can adapt their phrasing, and it never writes `cv.md`, `article-digest.md` or a report. `--import` validates a file and installs it under `data/role-library/` in the data root (refusing one that fails validation, so a bad export is never half-installed) and keeps the source's own `notes` warning; `--check` validates every installed file, prints its shape, marks it `reference` or `your tasks`, and prints those warnings; `--list` filters by `--domain`/`--level`; `--match` reads a report's keyword section (or a JD file) and, when `cv.md` exists, lists each keyword the CV does not cover beside the entries that illustrate it. The CV Studio shows the same matches next to the keyword-coverage meter. Tasks the candidate adds in **Config → Role library** go to `data/role-library/my-tasks.json` with `authored: "candidate"`; those are their own account, and the panel's **Use in this CV** still asks them to write the sentence and confirm it before it replaces one bullet (undoable).
+
+```bash
+npm run role-library -- --import ~/roles.json
+npm run role-library -- --import-dir "../JOB ROLES"
+npm run role-library -- --check
+npm run role-library -- --list --domain Banking --level Senior
+npm run role-library -- --match reports/001-acme.md --top 5
+```
+
+`--import-dir` validates every `*.json` in the folder before writing any of them, and installs each under its own file name. A single malformed export refuses the whole folder, because importing six of seven libraries would make the store look complete while a role family was missing from retrieval.
+
+---
+
+## role-retrieval
+
+Fast, offline retrieval over the installed role libraries, used by CV tailoring so the model writes tasks from the candidate's documented entries instead of inventing them. It is BM25, not an embedding service: the library is a few thousand short entries, so the whole index builds in memory in milliseconds and needs no API key, model download, vector store or network. Field weighting makes a title or skill term worth roughly four times a prose term, and `--report`/`--jd` adds the vacancy title as a focus boost, so the entry for the job being applied for outranks an entry that merely shares the posting's vocabulary.
+
+`--report` reads the role from the report header (`# Evaluation: {Company} — {Role}`) and uses the report text as the query; `--jd` needs `--title`; `--query` takes free text. `--write` saves the prompt-ready briefing block, which is also what the PDF flow passes to `generate-pdf.mjs --source=` (and `verify-cv-facts.mjs --source`) as extra fact-gate evidence, so a documented task the CV adopts is checked against the entry it came from. Ranking alone never turns an entry into a claim: the candidate confirms the retrieved entries for the vacancy they are applying to, and that briefing is the confirmed evidence for that application; unretrieved entries stay reference material. Entries carry no employer or date.
+
+```bash
+npm run role-retrieval -- --report reports/011-cabinet-office-2026-12-07.md --limit 8
+npm run role-retrieval -- --jd jds/posting.md --title "Senior Service Desk Analyst"
+npm run role-retrieval -- --query "service desk itil incident management" --json
+npm run role-retrieval -- --dir "../JOB ROLES" --report reports/011-acme.md --write /tmp/roles.md
+```
+
+**Exit codes:** `0` on success, `1` for a missing or malformed library, an unknown `--level`, a file with no recognisable keywords, or an unrecognized flag.
 
 ---
 

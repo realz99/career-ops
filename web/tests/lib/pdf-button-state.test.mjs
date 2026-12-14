@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coverDraftButtonState, pdfButtonState, pdfJobRefreshesReport } from "../../src/lib/pdf-button-state.mjs";
+import { coverDraftButtonState, pdfButtonState, pdfFailureMessage, pdfJobRefreshesReport } from "../../src/lib/pdf-button-state.mjs";
 
 const reason = "This run didn't produce a tailored CV to render, so no PDF was generated — re-run it to verify. (The agent emitted no <<cv-html>> envelope, so there is no CV to render.)";
 const failed = {
@@ -22,6 +22,22 @@ test("a failed run with no earlier CV shows the reason next to Generate", () => 
 
 test("a failed regenerate keeps the earlier CV link and still shows the reason", () => {
   assert.deepEqual(pdfButtonState(failed, true), { kind: "ready", failure: { jobId: "job-7", reason } });
+});
+
+test("a ready CV never repeats the raw fact-check failure under View tailored CV", () => {
+  // The screenshot case: an earlier CV exists and a later rebuild failed. The
+  // ready file must keep the link, but the old fact-check stderr must not be
+  // shown as if no CV exists. The concrete reason is still shown with no CV.
+  const failure = {
+    jobId: "job-fact",
+    reason: "PDF generation failed: Fact check failed for cv-web-006.html: metric-like claims absent from sources: 12 years; non-metric facts absent from sources: tool=cleaning",
+  };
+  assert.equal(
+    pdfFailureMessage(failure, true),
+    "The last rebuild did not finish. Your existing tailored CV is still available.",
+  );
+  assert.doesNotMatch(pdfFailureMessage(failure, true), /Fact check|12 years|cleaning/);
+  assert.match(pdfFailureMessage(failure, false), /Fact check failed/);
 });
 
 test("a failed run with no status step still names a failure", () => {

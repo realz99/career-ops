@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Download, FileText, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { cvPdfViewHref } from "@/lib/cv-pdf-query.mjs";
 import { selectApplicationKit } from "@/lib/application-kit-selection.mjs";
 
 type Outreach = {
@@ -73,6 +74,8 @@ type Kit = {
   interviewIntel?: InterviewIntel;
   keywords?: string[];
   trackerNum?: number;
+  /** The report this kit's CV was generated from, resolved by the kit API. */
+  reportNum?: number;
   reportLink?: string;
 };
 
@@ -742,7 +745,11 @@ function KitView({
           <span><FileText className="mr-1 inline size-4" />{kit.cvFileUsed || kit.cvFile}</span>
           <div className="flex items-center gap-2">
             <a
-              href="/api/cv-pdf?type=cv"
+              href={cvPdfViewHref({
+                application: kit.trackerNum ? String(kit.trackerNum) : "",
+                reportNum: kit.reportNum ?? null,
+                company: kit.company,
+              })}
               target="_blank"
               rel="noreferrer"
               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text hover:bg-brand/20 transition-colors"
@@ -760,15 +767,6 @@ function KitView({
       {/* Cover Letter */}
       <Panel title="Cover letter">
         <div className="flex justify-end gap-2">
-          <a
-            href="/api/cv-pdf?type=cover-letter"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text hover:bg-brand/20 transition-colors"
-          >
-            <FileText className="size-3" />
-            Download Master PDF
-          </a>
           <DownloadButton text={kit.coverLetter} filename={`${companySlug}-cover-letter.txt`} label="Download Cover Letter (.txt)" />
           <CopyButton text={kit.coverLetter} announce={announce} label="Cover letter" />
         </div>

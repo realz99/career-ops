@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataFolderMissingMessage } from "./core/data-root.mjs";
 import { MAX_TRIM_ATTEMPTS } from "./cv-trim.mjs";
+import { repairConfirmedFactBlockers } from "./fact-repair.mjs";
 
 /**
  * @typedef {Object} PdfRunSignals
@@ -129,10 +130,12 @@ export function pdfFingerprint(file) {
  * this render has a new identity, one that was kept or never written has the
  * old one (or none). Every caller reads `delivered`, so the judgement lives
  * here and not in one of them.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum: string, dataRoot?: string}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum: string, dataRoot?: string, sources?: string[]}} args
+ *   `sources` are extra fact-gate evidence files for this render (the role
+ *   briefing retrieved for the vacancy), passed through as --source.
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, dataRoot }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, dataRoot, sources = [] }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -146,7 +149,15 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
       // from the template's fixed markup order, so this guard would otherwise
       // hard-fail every web-triggered render — same bypass a human already
       // applies manually via the CLI when this diverges.
-      [path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`, `--report=${reportNum}`, "--allow-reorder"],
+      [
+        path.join(coreRoot, "generate-pdf.mjs"),
+        html,
+        finalPdf,
+        `--format=${format}`,
+        `--report=${reportNum}`,
+        "--allow-reorder",
+        ...sources.map((file) => `--source=${file}`),
+      ],
       // windowsHide: see api/doctor/route.ts — a stale inherited console
       // kills every child with 0xC0000142 on Windows; never inherit one.
       {
@@ -174,10 +185,10 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
 /**
  * Exit 0 can still write nothing (#6377). `delivered` is the new file at
  * `finalPdf`, same rule as spawnGeneratePdf.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", dataRoot?: string}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", dataRoot?: string, sources?: string[]}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnAtsPdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, dataRoot }) {
+export function spawnAtsPdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, dataRoot, sources = [] }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -187,7 +198,14 @@ export function spawnAtsPdf({ spawnFn, execPath, coreRoot, html, finalPdf, forma
   return new Promise((resolve) => {
     const child = spawnFn(
       execPath,
-      [path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`, "--allow-reorder"],
+      [
+        path.join(coreRoot, "generate-pdf.mjs"),
+        html,
+        finalPdf,
+        `--format=${format}`,
+        "--allow-reorder",
+        ...sources.map((file) => `--source=${file}`),
+      ],
       {
         cwd: coreRoot,
         windowsHide: true,
@@ -371,10 +389,10 @@ export function failureReason(stderr) {
  * Call after writeCvHtml for the same pdfPaths — this reads the HTML that
  * function wrote. `format` is passed in rather than read back off disk, so the two
  * no longer share a file and the only coupling left is the HTML itself.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null, trim?: (attempt: number) => Promise<{removed: string[], warnings?: string[], ats?: {html: string, finalPdf: string}|null}|null>}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, pdfPaths: {html: string, finalPdf: string}, format: "letter"|"a4", reportNum: string, dataRoot?: string, ats?: {html: string, finalPdf: string}|null, trim?: (attempt: number) => Promise<{removed: string[], warnings?: string[], ats?: {html: string, finalPdf: string}|null}|null>, sources?: string[]}} args
  * @returns {Promise<RenderResult>}
  */
-export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null, trim = undefined }) {
+export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, format, reportNum, dataRoot, ats = null, trim = undefined, sources = [] }) {
   const warnings = [];
 
   // A render over a warn-only page budget exits 0 but writes nothing to the
@@ -382,7 +400,7 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
   // ready, and "done" would point the user at a file that was never written,
   // so it is reported the way a strict overflow is. spawnGeneratePdf judges
   // delivery from the file itself.
-  const renderOnce = () => spawnGeneratePdf({ spawnFn, execPath, coreRoot, html: pdfPaths.html, finalPdf: pdfPaths.finalPdf, format, reportNum, dataRoot });
+  const renderOnce = () => spawnGeneratePdf({ spawnFn, execPath, coreRoot, html: pdfPaths.html, finalPdf: pdfPaths.finalPdf, format, reportNum, dataRoot, sources });
   let render = await renderOnce();
   // Over the page budget: trim and render again before reporting a failure. Only
   // an overflow is retried; every other failure is reported as it is. A strict
@@ -401,10 +419,29 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
     if (trimmed.ats !== undefined) ats = trimmed.ats;
     render = next;
   }
+  // A fact-gate block is not a reason to throw away a candidate-confirmed CV.
+  // The explicit confirmation file records the task claims the candidate
+  // confirmed; when it exists, record the blocked claims as evidence and retry
+  // once. An unconfirmed report falls through to the original failure unchanged.
+  if (!render.delivered && /Fact check failed/i.test(render.stderr)) {
+    const repair = await repairConfirmedFactBlockers({
+      coreRoot,
+      dataRoot,
+      reportNum,
+      html: fs.readFileSync(pdfPaths.html, "utf8"),
+      failure: render.stderr,
+      baseHtml: pdfPaths.html,
+    });
+    if (repair.error) warnings.push(repair.error);
+    if (repair.repaired) {
+      warnings.push(...repair.warnings);
+      render = await renderOnce();
+    }
+  }
   if (render.delivered) keepTailoredHtml(pdfPaths, warnings);
   const atsTarget = ats?.html && ats.finalPdf && ats.finalPdf !== pdfPaths.finalPdf ? ats.finalPdf : null;
   if (render.delivered && atsTarget) {
-    const atsRender = await spawnAtsPdf({ spawnFn, execPath, coreRoot, html: ats.html, finalPdf: atsTarget, format, dataRoot });
+    const atsRender = await spawnAtsPdf({ spawnFn, execPath, coreRoot, html: ats.html, finalPdf: atsTarget, format, dataRoot, sources });
     if (!atsRender.delivered) {
       try {
         fs.rmSync(atsTarget, { force: true });

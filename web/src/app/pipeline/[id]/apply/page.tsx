@@ -3,6 +3,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { notFound } from "next/navigation";
 import { careerOpsRoot, findApplication, isRegularContainedFile, readReport, rootScript } from "@/lib/career-ops";
+import { readLocalJd } from "@/lib/jd-local.mjs";
+import { parseAdvert, savedAdvertRefIn } from "@/lib/advert.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { parseReport } from "@/lib/format";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
@@ -33,7 +35,12 @@ export default async function ApplyPage({
 
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
   const reportUrl = report ? parseReport(report.content).fields.find((field) => field.label === "URL")?.value : "";
-  const postingUrl = applyPostingUrl(reportUrl, app?.url, app?.applyLink);
+  // A posting link attached to a pasted advert after it was evaluated is the
+  // only link this job has; the apply checklist must use it too.
+  const savedRef = savedAdvertRefIn(`${app?.notes ?? ""}\n${report?.content ?? ""}`);
+  const saved = savedRef ? readLocalJd(careerOpsRoot(), savedRef) : null;
+  const savedAdvertUrl = saved && saved.ok ? parseAdvert(saved.text).url : "";
+  const postingUrl = applyPostingUrl(reportUrl, app?.url, app?.applyLink) || applyPostingUrl(savedAdvertUrl, "");
 
   let answers: { label: string; text: string }[] = [];
   if (report?.content) {

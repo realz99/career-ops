@@ -3,11 +3,12 @@
 import { useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FileDown, Loader2, FileText, RotateCcw, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { BookOpen, FileDown, Loader2, FileText, RotateCcw, TriangleAlert } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { CvPdfFileActions } from "@/components/cv-pdf-file-actions";
-import { pdfButtonState, pdfJobRefreshesReport, type PdfFailure } from "@/lib/pdf-button-state.mjs";
+import { pdfButtonState, pdfFailureMessage, pdfJobRefreshesReport, type PdfFailure } from "@/lib/pdf-button-state.mjs";
+import { cvPdfViewHref } from "@/lib/cv-pdf-query.mjs";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 
 const quietPill =
@@ -15,7 +16,10 @@ const quietPill =
 
 // Fires the real career-ops `pdf` mode (worker kind "pdf") to generate an
 // ATS-optimized CV tailored to THIS offer → output/cv-… + marks the tracker.
-export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: string; onDisk: boolean }) {
+// `n` is the tracker row; `reportNum` is the report that row links. The studio
+// and the pdf job resolve the report from the row themselves, but the View link
+// needs the report number: row 4 can be report 005.
+export function GeneratePdfButton({ n, reportNum, company, onDisk }: { n: string; reportNum: number | null; company: string; onDisk: boolean }) {
   const { jobs, startJob } = useJobs();
   const router = useRouter();
   const listQuery = pipelineQuery(useSearchParams().toString());
@@ -30,7 +34,7 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
   const jobQuery = listQuery ? `?${listQuery}` : "";
   const studioHref = `/pipeline/${encodeURIComponent(n)}/cv-studio${jobQuery}`;
   const studioAutoHref = `${studioHref}${jobQuery ? "&" : "?"}auto=maximise`;
-  const viewHref = `/api/cv-pdf?n=${encodeURIComponent(n)}&company=${encodeURIComponent(company)}`;
+  const viewHref = cvPdfViewHref({ application: n, reportNum, company });
   const job = useMemo(
     () => jobs.filter((j) => j.kind === "pdf" && j.input === n).sort((a, b) => b.startedAt - a.startedAt)[0],
     [jobs, n],
@@ -61,9 +65,10 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
         <CvPdfFileActions viewHref={viewHref} className={quietPill} />
         <Link
           href={studioAutoHref}
+          title="Open the Role library review for the missing keywords"
           className="inline-flex items-center justify-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-3 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand-soft/70 max-sm:min-h-[44px]"
         >
-          <SlidersHorizontal className="size-3.5" /> Rebuild CV and rescore
+          <BookOpen className="size-3.5" /> Review ATS wording
         </Link>
         <button
           onClick={generate}
@@ -72,7 +77,7 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
         >
           <RotateCcw className="size-3" />
         </button>
-        <FailureNote failure={state.failure} jobQuery={jobQuery} />
+        <FailureNote failure={state.failure} jobQuery={jobQuery} cvReady />
       </span>
     );
 
@@ -89,22 +94,32 @@ export function GeneratePdfButton({ n, company, onDisk }: { n: string; company: 
         <FileDown className="size-3.5" /> Generate tailored CV (PDF)
       </button>
       <CostBadge kind="spend" size="xs" />
-      <FailureNote failure={state.failure} jobQuery={jobQuery} />
+      <FailureNote failure={state.failure} jobQuery={jobQuery} cvReady={false} />
     </span>
   );
 }
 
-function FailureNote({ failure, jobQuery }: { failure: PdfFailure; jobQuery: string }) {
+function FailureNote({
+  failure,
+  jobQuery,
+  cvReady,
+}: {
+  failure: PdfFailure;
+  jobQuery: string;
+  cvReady: boolean;
+}) {
   if (!failure) return null;
   return (
     <Link
       href={`/jobs/${failure.jobId}${jobQuery}`}
-      role="alert"
+      role={cvReady ? "status" : "alert"}
       title="Open the run log"
-      className="inline-flex max-w-md items-start gap-1 text-xs text-red-700 hover:underline dark:text-red-400"
+      className={`inline-flex max-w-md items-start gap-1 text-xs hover:underline ${
+        cvReady ? "text-amber-700 dark:text-amber-400" : "text-red-700 dark:text-red-400"
+      }`}
     >
       <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-      <span>CV not generated. {failure.reason}</span>
+      <span>{pdfFailureMessage(failure, cvReady)}</span>
     </Link>
   );
 }

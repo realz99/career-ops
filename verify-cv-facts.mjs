@@ -1505,6 +1505,16 @@ function extractStructuredFieldInners(raw, cls) {
   return findBalancedElements(raw, openRe).map(el => raw.slice(el.contentStart, el.contentEnd));
 }
 
+/** The readable text of every element carrying `cls`, in document order. */
+function fieldTexts(raw, cls) {
+  return extractStructuredFieldInners(raw, cls).map(inner => stripMarkup(inner).trim()).filter(Boolean);
+}
+
+/** Character offsets of every `.job-role` opening tag inside one job block. */
+function jobRoleOpens(job) {
+  return [...job.matchAll(/<div\b[^>]*class="[^"]*\bjob-role\b[^"]*"[^>]*>/gi)].map(match => match.index);
+}
+
 /**
  * Employer, education, certification, award and title claims a CV builder emitted as
  * structured fields.
@@ -1610,6 +1620,36 @@ export function skillToolClaims(text) {
 // Unsupported source conventions warn; explicit contradictions in recognized
 // records block. Titles and lexical metric context remain advisory.
 function sourceExperience(text) {
+  const raw = String(text ?? '');
+  // A Studio save trusts the base HTML it loaded as a source. Read its job
+  // blocks directly: the Markdown reader below would see one long HTML line
+  // and lose both the employer and the bullet boundaries the metric check
+  // needs. One entry per role keeps a promotion's second period checkable.
+  if (/class="job(?:\s|")/.test(raw)) {
+    return extractStructuredFieldInners(raw, 'job').flatMap(job => {
+      const company = fieldTexts(job, 'job-company')[0] ?? '';
+      if (!company) return [];
+      const roles = fieldTexts(job, 'job-role');
+      const periods = fieldTexts(job, 'job-period');
+      const roleOpens = jobRoleOpens(job);
+      // Keep each role's own bullets. A grouped job holds a promotion's tasks
+      // in separate lists; pooling them lets a Studio edit borrow a figure from
+      // the other title at the same employer and still pass the context check.
+      const split = roleOpens.length === roles.length ? roleOpens : [];
+      const bulletsFor = (from, to) => findBalancedElements(job.slice(from, to), /<(li)\b[^>]*>/gi)
+        .map(el => stripMarkup(job.slice(from + el.contentStart, from + el.contentEnd)).trim())
+        .filter(Boolean);
+      const pairs = roles.length
+        ? roles.map((title, index) => {
+          const from = split.length ? split[index] : 0;
+          const to = split.length ? (split[index + 1] ?? job.length) : job.length;
+          const bullets = split.length ? bulletsFor(from, to) : bulletsFor(0, job.length);
+          return { title, dates: periods[index] ?? '', body: bullets.join('\n') || stripMarkup(job.slice(from, to)).trim() };
+        })
+        : [{ title: '', dates: periods[0] ?? '', body: bulletsFor(0, job.length).join('\n') || stripMarkup(job).trim() }];
+      return pairs.map(({ title, dates, body }) => ({ company, title, dates, body }));
+    });
+  }
   return findExperienceSections(text).flatMap(lines => {
     const starts = lines.flatMap((line, i) => headingText(line, 3) === null ? [] : [i]);
     return starts.flatMap((start, i) => {
@@ -1633,12 +1673,17 @@ function sourceEducation(text) {
     const heading = headingText(line, 2);
     if (heading !== null) { inEducation = /^education$/i.test(heading); continue; }
     if (!inEducation || !line.trim() || /^\s*[-*_]{3,}\s*$/.test(line)) continue;
-    // The flat convention used in examples/cv-example.md. A multiline or
-    // table convention needs its own parser; don't infer a tuple from prose.
-    const match = toPlainText(line).replace(/^\s*[-*+]\s+/, '').match(/^([^,]+),\s*(.+?)(?:\s*\(((?:19|20)\d{2})\))?\s*$/);
+    // The flat convention used in examples/cv-example.md, plus the pipe form
+    // `Degree, Subject | School, Location` used by cv.md. A multiline or table
+    // convention needs its own parser; don't infer a tuple from prose.
+    const plain = toPlainText(line).replace(/^\s*[-*+]\s+/, '');
+    const pipe = plain.match(/^([^|]+?)\s*\|\s*([^|]+?)(?:\s*\(((?:19|20)\d{2})\))?\s*$/);
+    const match = plain.match(/^([^,]+),\s*(.+?)(?:\s*\(((?:19|20)\d{2})\))?\s*$/);
     // Extra comma-separated detail may be a location, GPA or part of the
-    // school name. It is not evidence of a different degree-school pair.
-    if (match && !match[2].includes(',')) entries.push({ title: match[1].trim(), org: match[2].trim(), year: match[3] || '' });
+    // school name. It is not evidence of a different degree-school pair. The
+    // pipe is an explicit separator, so commas inside either side are fine.
+    if (pipe) entries.push({ title: pipe[1].trim(), org: pipe[2].trim(), year: pipe[3] || '' });
+    else if (match && !match[2].includes(',')) entries.push({ title: match[1].trim(), org: match[2].trim(), year: match[3] || '' });
     else complete = false;
   }
   return { entries, complete };
@@ -1698,8 +1743,15 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const jobContexts = [];
   const allowedFacts = new Set((config.allow_facts || []).map(norm));
   for (const job of jobs) {
-    const company = field(job, 'job-company'), role = field(job, 'job-role'), dates = field(job, 'job-period');
+    const company = field(job, 'job-company');
     if (!company) continue;
+    // One employer block may carry more than one title (a promotion at the
+    // same company). Each role keeps its own period, and the bullets below it
+    // are checked against the employer's records as a group.
+    const roles = fieldTexts(job, 'job-role');
+    const periods = fieldTexts(job, 'job-period');
+    const role = roles[0] ?? '';
+    const dates = periods[0] ?? '';
     const matches = experience.filter(entry => norm(entry.company) === norm(company));
     if (!matches.length) {
       // An explicit customer mention is evidence of the wrong relationship,
@@ -1711,15 +1763,35 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
       else if (!allowedFacts.has(norm(company))) gaps.add('Employment date/title associations could not be checked for an unmatched employer.');
       continue;
     }
-    const byRole = matches.filter(entry => norm(entry.title) === norm(role));
+    const byRole = matches.filter(entry => roles.some(title => norm(entry.title) === norm(title)));
     // Dates are checked against the employer's records; a reframed title
     // must never turn the intentionally advisory title check into a block.
     const candidates = matches;
-    const byDate = dates ? candidates.filter(entry => datesSupported(dates, entry.dates) === true) : candidates;
-    jobContexts.push({ html: job, sources: (byDate.length ? byDate : byRole.length ? byRole : candidates).map(entry => entry.body) });
-    if (dates && !byDate.length) {
-      const results = candidates.map(entry => datesSupported(dates, entry.dates));
-      if (results.every(result => result === false)) add(blocked, 'employment-dates', `${company}: ${dates}`);
+    const byPeriod = periods.map(period => candidates.filter(entry => datesSupported(period, entry.dates) === true));
+    const byDate = byPeriod.flat();
+    // A multi-role block pools the employer's job records: a bullet under the
+    // second title is still a task at that employer, and its own period has
+    // already been checked above.
+    const contextEntries = periods.length > 1
+      ? candidates
+      : (byDate.length ? byDate : byRole.length ? byRole : candidates);
+    // Keep a source body for each title as well as the employer-level pool:
+    // a metric under the current title must not be justified by a task that
+    // belongs to the older title in the same employer block.
+    const roleSources = roles.map((title, index) => {
+      const titled = matches.filter(entry => norm(entry.title) === norm(title));
+      // A reframed title must still use the period's own record: filtering the
+      // period match out of `titled` would fall back to every role at the
+      // employer and let the older title's metric support the new title.
+      const dated = periods[index] ? matches.filter(entry => datesSupported(periods[index], entry.dates) === true) : titled;
+      const picked = dated.length ? dated : titled.length ? titled : contextEntries;
+      return picked.map(entry => entry.body);
+    });
+    jobContexts.push({ html: job, sources: contextEntries.map(entry => entry.body), roleSources });
+    for (const [index, period] of periods.entries()) {
+      if (byPeriod[index].length) continue;
+      const results = candidates.map(entry => datesSupported(period, entry.dates));
+      if (results.every(result => result === false)) add(blocked, 'employment-dates', `${company}: ${period}`);
       else gaps.add('Employment dates could not be compared at the source date precision or format.');
     }
     if (role && experience.some(entry => norm(entry.title) === norm(role))
@@ -1750,11 +1822,23 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line) })));
   const allSourceLines = linesWithMetrics(sourceTexts);
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || []);
-  const metricContexts = jobContexts.map(context => ({
-    lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
-      .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
-    sources: context.sources,
-  }));
+  const metricContexts = jobContexts.flatMap(context => {
+    const bullets = findBalancedElements(context.html, /<(li)\b[^>]*>/gi);
+    if (!context.roleSources?.length) {
+      return [{
+        lines: bullets.map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
+        sources: context.sources,
+      }];
+    }
+    const roleOpens = jobRoleOpens(context.html);
+    return bullets.map(el => {
+      const index = roleOpens.filter(open => open < el.contentStart).length - 1;
+      return {
+        lines: [stripMarkup(context.html.slice(el.contentStart, el.contentEnd))],
+        sources: index >= 0 ? (context.roleSources[index] ?? context.sources) : context.sources,
+      };
+    });
+  });
   // Cover prose has no job classes. Reuse the employer reader rather than
   // treating the addressed company or a future plan as employment evidence.
   const prose = removeBalancedElements(String(targetText), classedElementRe('job'));
@@ -3255,6 +3339,12 @@ const GENERIC_COUNT_RE = new RegExp(
 // A year is not a count. "Led the 2024 migration" is the shape above and none
 // of its meaning, and every CV has several.
 const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+// "2nd line" is an ordinal, not a count, and "Microsoft 365" is a product
+// name. Both are digit-led spans this shape cannot tell from a count; without
+// these guards a normal service-desk CV reports that none of its counts were
+// checked, which is a false alarm rather than a fabrication signal.
+const ORDINAL_NUMBER_RE = /^\d{1,2}(?:st|nd|rd|th)\b/i;
+const PRODUCT_365_RE = /(?:microsoft|office|windows|dynamics|azure)\s+365\b/i;
 
 /**
  * Count-shaped spans in `text`, whatever language it is written in.
@@ -3280,6 +3370,12 @@ function countShapedSpans(text) {
   const out = [];
   for (const m of clean.matchAll(GENERIC_COUNT_RE)) {
     if (YEAR_LIKE.test(m[1].replace(/[,.]/g, ''))) continue;
+    // An ordinal ("2nd line") or a product name ("Microsoft 365") is not a
+    // quantity. Skipping it here keeps a real count in the same document
+    // visible instead of turning the whole document into a coverage warning.
+    if (ORDINAL_NUMBER_RE.test(m[0])) continue;
+    const lead = clean.slice(Math.max(0, m.index - 24), m.index + m[0].length);
+    if (PRODUCT_365_RE.test(lead)) continue;
     // The digits are what a simple pattern would have claimed, so test their
     // position, not the span's — the span starts at the number either way, but
     // a currency match starts one character earlier, at the symbol.

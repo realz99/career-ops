@@ -1,15 +1,19 @@
+import { reportFileNumber } from "../report-cell.mjs";
 import { standardKind } from "./cv-match.mjs";
 
-/** Return the report number referenced by a tracker report cell, e.g.
- *  "[010](../reports/010-decagon-2026-07-13.md)" -> 10. Requires the full
- *  inline-link form — the label AND its "(" destination opener, not just a
- *  bracketed number — so prose like "see [010] before [011](...)" can't be
- *  mistaken for a link and resolve to the wrong report: this number selects
- *  which tailored CV gets attached to a real application, and a wrong CV
- *  attached silently is worse than no CV found. */
+/** Return the report number a tracker report cell LINKS, e.g.
+ *  "[010](../reports/010-decagon-2026-07-13.md)" -> 10. The LINK TARGET's
+ *  filename is the report, never the label: labels drift (`[5](../reports/
+ *  006-globex.md)` is report 6), and this number selects which tailored CV is
+ *  attached, viewed and marked ready for a real application — a wrong CV
+ *  attached silently is worse than none found. Requires a markdown link (prose
+ *  "see [010] before [011](...)" has no link at 010), and a target with no
+ *  leading number yields null so the caller's report-file fallback decides,
+ *  rather than guessing from the label. One parser, shared with the Documents
+ *  page (lib/document-title.mjs), so both name the same report. */
 export function reportNumberFromCell(cell) {
-  const match = /\[(\d+)\]\(/.exec(String(cell ?? ""));
-  return match ? Number.parseInt(match[1], 10) : null;
+  const n = reportFileNumber(cell);
+  return n === null ? null : Number.parseInt(n, 10);
 }
 
 function untaggedArtifactKind(pdfPath) {

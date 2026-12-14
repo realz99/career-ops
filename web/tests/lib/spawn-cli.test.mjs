@@ -58,6 +58,56 @@ test("spawnHeadlessCli closes stdin so a headless CLI can start", async () => {
   assert.equal(stdout, "READY");
 });
 
+test("spawnHeadlessCli delivers a large prompt on stdin before closing it", async () => {
+  // CoS accepts `cos -p` with the prompt piped in. A full evaluation prompt is
+  // larger than the kernel's 128 KiB per-argument limit, so argv carries only
+  // `-p` and the prompt travels here. This also pins that the child still sees
+  // EOF after the prompt, which is what makes `cos` start.
+  const script = [
+    'let text = "";',
+    'process.stdin.on("data", (chunk) => { text += chunk; });',
+    'process.stdin.on("end", () => process.stdout.write(text));',
+  ].join("");
+  const prompt = "evaluation-prompt-".repeat(9000);
+  assert.ok(prompt.length > 131072, "the prompt must exceed the per-argument limit");
+  const child = spawnHeadlessCli(process.execPath, ["-e", script], {
+    cwd: process.cwd(),
+    env: process.env,
+  }, PASSTHROUGH, prompt);
+  let stdout = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  assert.equal(code, 0);
+  assert.equal(stdout, prompt);
+});
+
+test("spawnHeadlessCli delivers stdin through the CoS supervisor", async () => {
+  // The control-API supervisor wraps spawnAttempt, so the stdin write must
+  // happen inside the attempt (spawn-cli.mjs's launchChild), not on the
+  // supervisor's null stdin. A child that only speaks after EOF proves both
+  // the prompt and the close reached the real CoS wrapper path.
+  const script = [
+    'let text = "";',
+    'process.stdin.on("data", (chunk) => { text += chunk; });',
+    'process.stdin.on("end", () => process.stdout.write("COS:" + text));',
+  ].join("");
+  const child = spawnHeadlessCli(process.execPath, ["-e", script], {
+    cwd: process.cwd(),
+    env: process.env,
+  }, { cliId: "cos", capabilities: CAPS.networkReadOnly }, "cos-stdin");
+  let stdout = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  assert.equal(code, 0);
+  assert.equal(stdout, "COS:cos-stdin");
+});
+
 test("spawnHeadlessCli tolerates a caller that passes stdio itself", async () => {
   // Given: no call site spells stdio today — the typed options omit it so
   // stdout/stderr stay non-null pipes. But an untyped or future caller could

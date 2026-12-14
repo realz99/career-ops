@@ -40,6 +40,80 @@ test("every authored worker output uses the shared Humanizer directive", () => {
   }
 });
 
+test("buildPrompt: a confirmed vacancy brief is part of the pdf evidence", () => {
+  // Given the candidate explicitly confirmed this vacancy's task areas in CV
+  // Studio, the tailoring prompt must read that record rather than rely on the
+  // base CV being terse. Otherwise the model omits confirmed work and the PDF
+  // fact gate blocks on experience the candidate just confirmed.
+  const prompt = buildPrompt({ kind: "pdf", ...ARGS });
+
+  assert.ok(prompt.includes(".career-ops-web/cv-studio/018.confirmed.json"), "pdf prompt names the padded confirmation path");
+  assert.match(prompt, /explicitly confirmed/i);
+  assert.match(prompt, /include every one that is relevant/i);
+  assert.match(prompt, /do not add a claim outside cv\.md, article-digest\.md, the confirmation or step 1b's retrieved documented roles/i);
+  assert.match(prompt, /confirmed evidence for this application/i);
+});
+
+test("buildPrompt: the pdf prompt carries the retrieved documented roles and the application title", () => {
+  // Given the route retrieved the documented roles for this vacancy and the
+  // report header named the job, the prompt has to hand both to the model. This
+  // is what stops tailoring from relying on the model's own idea of the
+  // candidate's work, and it is what makes the CV headline the role applied for.
+  const prompt = buildPrompt({
+    kind: "pdf",
+    ...ARGS,
+    jobTitle: "Senior Service Desk Analyst",
+    roleBriefing: "[1] Senior Service Desk Analyst · Senior · Cross-industry · service_desk_roles_star.json#1\nBullet: Raised first-line resolution from 61% to 88%.",
+  });
+
+  assert.match(prompt, /BEGIN DOCUMENTED ROLES/);
+  assert.match(prompt, /END DOCUMENTED ROLES/);
+  assert.match(prompt, /Raised first-line resolution from 61% to 88%\./);
+  assert.match(prompt, /candidate has confirmed every retrieved entry as their own documented work/);
+  assert.match(prompt, /do not skip one because its figures are not repeated in cv\.md/i);
+  assert.match(prompt, /Set candidate\.title to the application's job title exactly as written here: "Senior Service Desk Analyst"/);
+});
+
+test("buildPrompt: the resolved service-desk template path activates the master-preserving rules", () => {
+  // The route passes the resolved template path, not the template name. The
+  // guard used to compare it to "service-desk" exactly, so the rules never ran
+  // on the only path the UI uses.
+  const prompt = buildPrompt({ kind: "pdf", ...ARGS, cvTemplate: "templates/service-desk/cv-template.service-desk.html" });
+  assert.match(prompt, /cv\.md is the finished master/);
+  assert.match(prompt, /Set competencies to \[\] or omit the key/);
+  assert.match(prompt, /do not paste their wording or figures/);
+
+  const generic = buildPrompt({ kind: "pdf", ...ARGS, cvTemplate: "templates/cv-template.html" });
+  assert.doesNotMatch(generic, /cv\.md is the finished master/);
+});
+
+test("buildPrompt: a report's own base history overrides the service-desk master", () => {
+  // 013 uses the BA/PMO history, not the service-desk cv.md master. The
+  // service-desk template's visual rules still apply, but its copy-cv.md-verbatim
+  // rule must not overwrite the report's tailored history.
+  const prompt = buildPrompt({
+    kind: "pdf",
+    ...ARGS,
+    cvTemplate: "templates/service-desk/cv-template.service-desk.html",
+    reportNum: "013",
+    reportBase: ".career-ops-web/cv-studio/013-base.md",
+  });
+
+  assert.ok(prompt.includes(".career-ops-web/cv-studio/013-base.md"), "the prompt names the report's base history");
+  assert.doesNotMatch(prompt, /cv\.md is the finished master/);
+  assert.match(prompt, /not cv\.md/);
+  assert.match(prompt, /Selected Service Improvements/);
+  assert.match(prompt, /Set competencies to \[\] or omit the key/);
+  assert.doesNotMatch(prompt, /preserving company, title, and dates from cv\.md/);
+});
+
+test("buildPrompt: a pdf run with no briefing does not claim documented roles", () => {
+  const prompt = buildPrompt({ kind: "pdf", ...ARGS });
+
+  assert.ok(!prompt.includes("BEGIN DOCUMENTED ROLES"), "no empty role block");
+  assert.ok(!prompt.includes("Set candidate.title to the application's job title"), "no title step without a title");
+});
+
 test("buildPrompt: the pdf prompt asks for the envelope and forbids saving", () => {
   // Given a pdf run
   const prompt = buildPrompt({ kind: "pdf", ...ARGS });
@@ -452,9 +526,11 @@ test("PDF tailoring reads the resolved report even when the application number d
   const prompt = buildPrompt({
     kind: "pdf", ...ARGS, input: "309",
     reportFile: "reports/18-example-2026-09-10.md",
+    reportNum: "018",
   });
   assert.match(prompt, /application #309/);
   assert.ok(prompt.includes('"reports/18-example-2026-09-10.md"'));
+  assert.ok(prompt.includes(".career-ops-web/cv-studio/018.confirmed.json"), "the confirmation follows the resolved report number");
   assert.ok(!prompt.includes("reports/309-"));
   assert.ok(!prompt.includes("reports/018-"), "the exact unpadded filename must be retained");
 });

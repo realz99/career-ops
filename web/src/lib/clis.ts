@@ -35,6 +35,10 @@ export type CliSpec = {
   /** Structured-output CLIs only: decide whether a stderr line is fatal.
    * Absent → the route falls back to the shared generic error regex. */
   stderrIsFatal?: (line: string) => boolean;
+  /** Hard cap on one prompt delivered to the runtime's own API, in characters.
+   * The CoS control API rejects longer text before any model turn, so the route
+   * must preflight rather than discover it as an opaque HTTP 400. */
+  maxPromptChars?: number;
 };
 
 /**
@@ -84,7 +88,10 @@ export const KNOWN: CliSpec[] = [
   // wrapper over its Local control API: it starts one chat, waits for its final
   // answer and prints that on stdout. It needs the app running with
   // Settings → For developers → Local control API and Allow actions on.
-  { id: "cos", name: "Chat On Steroids", bin: "cos", run: "cos -p", url: "https://github.com/totec448-spec/chat-on-steroids", args: (p) => ["-p", p] },
+  // CoS's control API rejects `text` over 64,000 characters with HTTP 400
+  // invalid_body before a chat starts. Its bundled constant says 96,000, but the
+  // live /v1/inputs schema enforces 64,000.
+  { id: "cos", name: "Chat On Steroids", bin: "cos", run: "cos -p", url: "https://github.com/totec448-spec/chat-on-steroids", args: (p) => ["-p", p], maxPromptChars: 64_000 },
 ];
 
 function searchDirs(): string[] {

@@ -20,6 +20,22 @@ function publishProgress(n: string, progress: StudioRenderProgress, active = tru
   saveProgress.set(n, { ...progress, active });
 }
 
+// Coverage keywords are recomputed when a draft is loaded, so compare the
+// authored fields only. This guards the failure rollback from overwriting a
+// newer autosave that landed while the PDF was rendering.
+function comparableDraft(value: unknown) {
+  const edits = value as { addedRoles?: unknown[] } & Record<string, unknown>;
+  const roles = Array.isArray(edits.addedRoles)
+    ? edits.addedRoles.map((role) => {
+        if (!role || typeof role !== "object") return role;
+        const copy = { ...(role as Record<string, unknown>) };
+        delete copy.keywords;
+        return copy;
+      })
+    : edits.addedRoles;
+  return JSON.stringify({ ...edits, addedRoles: roles });
+}
+
 export async function GET(req: Request, { params }: RouteContext) {
   const n = (await params).n;
   if (new URL(req.url).searchParams.get("progress") === "1") {
@@ -29,7 +45,8 @@ export async function GET(req: Request, { params }: RouteContext) {
   if (missing) return NextResponse.json({ error: missing }, { status: 400 });
   const load = await loadStudio(n);
   if (!load.ok) return NextResponse.json({ error: load.reason }, { status: NOT_FOUND[load.reason] });
-  return NextResponse.json(load);
+  // A reload must show the CV on disk now, not the copy this tab already held.
+  return NextResponse.json(load, { headers: { "Cache-Control": "no-store" } });
 }
 
 // Autosave. The edits are re-parsed against the current tailored HTML, so a
@@ -87,21 +104,34 @@ export async function POST(req: Request, { params }: RouteContext) {
   saving.add(load.reportNum);
   publishProgress(n, { stage: "queued", label: "Starting the CV rebuild", percent: 2 });
   const token = acquireTrackerWrite();
+  // No draft write happens before the render. If the file still matches this
+  // baseline after rendering, no autosave landed and the successful result may
+  // be saved; if it changed, keep the newer draft.
+  const baselineEdits = load.edits;
   try {
     // Same order as PUT. An older Save for apply must not land after the page-exit write.
     if (!putOrder.accept(load.reportNum, body.tab, body.rev)) {
       publishProgress(n, { stage: "superseded", label: "A newer CV save is already in progress", percent: 100 }, false);
       return NextResponse.json({ ok: true, superseded: true });
     }
-    saveEdits(load.reportNum, parsed.edits);
-    const result = await renderEditedPdf(load, parsed.edits, { onProgress: (progress) => publishProgress(n, progress) });
+    // Do not write the draft before the render. A rejected PDF must leave the
+    // previously saved CV untouched, and renderEditedPdf is passed save:false
+    // so only this route decides whether the successful result may land.
+    const result = await renderEditedPdf(load, parsed.edits, { onProgress: (progress) => publishProgress(n, progress), save: false });
     if (result.ok) {
+      // A page-exit autosave may have landed while the PDF was rendering. Keep
+      // that newer draft; the response marks the rendered edits as outdated.
+      const current = await loadStudio(load.reportNum);
+      if (!current.ok || comparableDraft(current.edits) === comparableDraft(baselineEdits)) {
+        saveEdits(load.reportNum, result.edits);
+      }
       recordPdfExport(load.reportNum, null);
       publishProgress(n, { stage: "complete", label: "CV ready for your application", percent: 100 }, false);
       return NextResponse.json(result);
     }
     const error = result.error.slice(0, 600);
-    recordPdfExport(load.reportNum, { ok: false, error });
+    // The rejected payload never touched the saved draft. The response carries
+    // the failure; the previous CV and its PDF state stay as they were.
     publishProgress(n, { stage: "failed", label: "The CV could not be saved", percent: 100 }, false);
     return NextResponse.json({ error }, { status: 422 });
   } catch (error) {

@@ -7,6 +7,23 @@ export function workerIdentity(job) {
   return [job.title, job.subtitle].filter(Boolean).join(" · ");
 }
 
+/**
+ * A compact worker-card replacement for one internal failure label. Null means
+ * the caller should use its normal humanisation; the full diagnostic remains
+ * on the run page. Kept here as a tested presentation rule rather than nested
+ * ternaries in the component.
+ *
+ * @param {string | undefined} kind
+ * @param {string | undefined} label
+ * @returns {string | null}
+ */
+export function workerStepSummary(kind, label) {
+  if (!label) return null;
+  return kind === "pdf" && /Fact check failed/i.test(label)
+    ? "Tailoring stopped at the fact check. Open the run for details."
+    : null;
+}
+
 /** Stable during timer/tool updates; includes the visible task identity. @param {Worker} job */
 export function workerDetailsLabel(job) {
   return `Open worker: ${workerIdentity(job)} — ${jobStateLabel(job)}`;

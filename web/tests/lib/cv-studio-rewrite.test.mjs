@@ -136,6 +136,23 @@ test("a stock phrase from another CV bullet is allowed and a metric from that bu
     assert.match(dashed.warning, /en dash/);
     assert.match(dashed.warning, /PDF generation normalizes/);
     assert.match(dashed.warning, /CV Studio leave the dash/);
+
+    // The report's own base history is evidence for a rewrite, exactly as it
+    // is on save. cv.md's service-desk bullet shares only "what/needed" with
+    // this true BA bullet, which is the false anchor the 013 save hit.
+    fs.writeFileSync(path.join(dir, "cv.md"), [
+      "## Experience",
+      "- Support hiring teams on Saha Talent. Check the recruiter’s permissions, trace the blocked step on the employer dashboard and explain what needs to happen next so the application can progress.",
+      "",
+    ].join("\n"));
+    const studioDir = path.join(dir, ".career-ops-web", "cv-studio");
+    fs.mkdirSync(studioDir, { recursive: true });
+    const coOp = "Designed Co-op Bank survey questionnaires, translating what stakeholders needed to learn into structured questions and response options.";
+    fs.writeFileSync(path.join(studioDir, "007-base.md"), `## Experience\n- ${coOp}\n`);
+    const withoutBase = await unsupportedRewriteClaims(coOp, coOp);
+    assert.ok(withoutBase.claims.length, "without the report base, a true base bullet is rejected");
+    const withBase = await unsupportedRewriteClaims(coOp, coOp, false, { reportNum: "007" });
+    assert.deepEqual(withBase.claims, [], "the report's base history is evidence for a rewrite");
   } finally {
     restore();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -147,4 +164,5 @@ test("grok rewrites with the unfenced warning, claude without one, and other unf
   assert.deepEqual(gate("grok", "Grok Build CLI"), { run: true, warning: "Grok Build CLI cannot be permission-restricted — this agent runs with its default access" });
   assert.deepEqual(gate("claude", "Claude Code"), { run: true, warning: null });
   assert.deepEqual(gate("gemini", "Gemini CLI"), { run: false, warning: null });
+  assert.deepEqual(gate("cos", "Chat On Steroids"), { run: false, warning: null });
 });

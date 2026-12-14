@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { careerOpsRoot, pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -10,6 +10,9 @@ import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
+import { readLocalJd } from "@/lib/jd-local.mjs";
+import { isJdRef } from "@/lib/jd-source.mjs";
+import { parseAdvert } from "@/lib/advert.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -22,7 +25,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const applications = await withAppliedDates(await withCloseDates(summary.applications));
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
-  const fitted = onInbox ? withInboxFit(pending) : null;
+  const fitted = onInbox ? withInboxFit(withSavedAdvertLinks(pending)) : null;
   const trackerShape = readTrackerShape();
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
@@ -80,6 +83,26 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       />
     </Suspense>
   );
+}
+
+/**
+ * A pasted advert's posting link, when it has one, lives in its jds/ archive
+ * header. Read it for the rows that cite an archive so the Inbox can show the
+ * link and open the saved description. A missing or unreadable archive keeps
+ * the row exactly as it was.
+ */
+function withSavedAdvertLinks(jobs: InboxJob[]): InboxJob[] {
+  return jobs.map((job) => {
+    if (!isJdRef(job.url)) return job;
+    try {
+      const saved = readLocalJd(careerOpsRoot(), job.url);
+      if (!saved.ok) return job;
+      const { url } = parseAdvert(saved.text);
+      return { ...job, savedAdvert: true, ...(url ? { webUrl: url } : {}) };
+    } catch {
+      return job;
+    }
+  });
 }
 
 function withInboxFit(jobs: InboxJob[]): { jobs: InboxJob[]; error: string | null } {

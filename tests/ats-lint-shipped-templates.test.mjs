@@ -25,14 +25,14 @@
 // They are linted whole. Everything outside the ENTRY zone is HTML comments
 // today, in all ten of them, and stripNonContent drops comments anyway.
 //
-// Second known gap, about what this sweep is worth per rule. Every heading in
-// every shipped template is a bare `{{SECTION_*}}` placeholder, so
-// standard-section-headers has nothing literal to judge and passes each file
-// vacuously. It runs on all of them now, which is what the skip fix bought.
-// Its findings on a shipped template stay empty for a reason this sweep cannot
-// distinguish from a real pass. The rule earns its keep on a user's own
-// template or a third-party pack, where a literal `Career Timeline` heading
-// does reach it. nested-table and hidden-text are checked here for real.
+// Second known gap, about what this sweep is worth per rule. Most shipped
+// templates use bare `{{SECTION_*}}` placeholders, so standard-section-headers
+// has nothing literal to judge and passes those files vacuously. The
+// service-desk pack is the deliberate exception: it writes PROFILE, CORE
+// SKILLS and SELECTED SERVICE IMPROVEMENTS literally, and those aliases are
+// sanctioned in modes/pdf.md and ats-rules.yml. The rule earns its keep on a
+// user's own template or a third-party pack, where a literal `Career Timeline`
+// heading does reach it. nested-table and hidden-text are checked here for real.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';

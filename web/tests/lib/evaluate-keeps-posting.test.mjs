@@ -8,15 +8,31 @@ import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import "../helpers/web-ts-alias-loader.mjs";
+import { FULL_EVALUATION, evaluationReportTemplate, selectedEvaluationInstructions } from "../../src/lib/evaluation-options.mjs";
 
+const core = new URL("../../../", import.meta.url);
+const reportPersist = new URL("../../src/lib/report-persist.mjs", import.meta.url).href;
 const stubs = {
-  "@/lib/clis": `export const resolveCliOrFallback = (id) => id === "gone" ? null : ({ spec: { id: "claude" }, binPath: "/fixture/never-run" });
+  "@/lib/clis": `export const resolveCliOrFallback = (id) => id === "gone" ? null : ({ spec: { id, maxPromptChars: id === "cos" ? 64000 : undefined }, binPath: "/fixture/never-run" });
   export const cliSubstitutionNotice = () => null;
   export const cliUnavailableError = () => ({ error: "Fixture CLI unavailable" });`,
+  "@/lib/report-persist.mjs": `export { evaluateRunOutcome, evaluationOutcomeEvent } from ${JSON.stringify(reportPersist)};
+  export async function persistEvaluation(args) {
+    globalThis.persisted = args;
+    return { ok: true, num: "001", warnings: [] };
+  }`,
   "@/lib/spawn-cli.mjs": `import { spawn } from "node:child_process"; import fs from "node:fs"; import path from "node:path";
-  export function spawnHeadlessCli(_bin, _args, options) {
+  export function spawnHeadlessCli(_bin, _args, options, {cliId}, prompt) {
     const list = (d) => { try { return fs.readdirSync(path.join(options.cwd, d)); } catch { return []; } };
     globalThis.keptAtSpawn = { jds: list("jds"), data: list("data") };
+    if (cliId === "cos") {
+      const files = list(".").filter(name => name.startsWith(".evaluation-instructions-"))
+        .map(name => path.join(options.cwd, name, "instructions.md"));
+      globalThis.cosLaunch = { prompt, excerpts: files.map(file => [file, fs.readFileSync(file, "utf8")]) };
+      const fence = String.fromCharCode(96, 96, 96);
+      const report = ["<<report-md>>", "# Evaluation: Fixture — Analyst", "", "Mock report.", "", "## Machine Summary", fence + "yaml", "company: Fixture", "role: Analyst", "score: 3.8", fence, "<</report-md>>"].join("\\n");
+      return spawn(process.execPath, ["-e", "console.log(process.argv[1])", report], options);
+    }
     return spawn(process.execPath, ["-e", "process.exit(7)"], options);
   }`,
 };
@@ -43,11 +59,14 @@ function setup(t, { cv = true } = {}) {
   t.after(() => {
     for (const [k, v] of Object.entries(original)) v === undefined ? delete process.env[k] : (process.env[k] = v);
     delete globalThis.keptAtSpawn;
+    delete globalThis.cosLaunch;
+    delete globalThis.persisted;
     fs.rmSync(root, { recursive: true, force: true });
   });
   if (cv) fs.writeFileSync(path.join(root, "cv.md"), "# Fictional candidate\n");
   const list = (d) => { try { return fs.readdirSync(path.join(root, d)); } catch { return []; } };
   return {
+    root,
     jds: () => list("jds"),
     text: () => list("jds").map((n) => fs.readFileSync(path.join(root, "jds", n), "utf8")).join("\n"),
     pipeline: () => { try { return fs.readFileSync(path.join(root, "data", "pipeline.md"), "utf8"); } catch { return ""; } },
@@ -114,4 +133,64 @@ test("other kinds and invalid input save nothing", async (t) => {
   assert.equal((await s.run({ input: "file:///x", jobDescription: JD })).status, 400);
   await s.run({ kind: "research", input: "Some company" });
   assert.deepEqual([s.jds(), s.pipeline()], [[], ""]);
+});
+
+const LONG_JD = ("Fixture analyst vacancy.\n" + JD.repeat(380)).slice(0, 14_815) + ".";
+for (const sections of [undefined, FULL_EVALUATION.slice(1)]) {
+  test(`CoS ${sections ? "focused" : "full"} Evaluate reads the exact capture under budget and persists the original posting`, async (t) => {
+    const s = setup(t);
+    fs.mkdirSync(path.join(s.root, "modes"));
+    fs.writeFileSync(path.join(s.root, "modes", "_profile.md"), "Profile fixture only.\n".repeat(250));
+    const out = await s.run({ cliId: "cos", input: URL_A, jobDescription: LONG_JD, evaluationSections: sections });
+    assert.match(out.body, /"type":"done"/);
+    const { prompt, excerpts } = globalThis.cosLaunch;
+    const [file] = s.jds();
+    assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), { url: URL_A, jd_reference: `local:jds/${file}` });
+    assert.match(s.text(), /Fixture analyst vacancy\./, "the posting is archived");
+    assert.equal(globalThis.persisted.url, URL_A);
+    assert.equal(globalThis.persisted.jobDescription, LONG_JD);
+    assert.ok(prompt.length <= 62_000, `prompt is ${prompt.length} characters`);
+    assert.doesNotMatch(prompt, /Fixture analyst vacancy|Profile fixture only/);
+    assert.match(prompt, /modes\/_profile\.md/);
+    assert.match(prompt, /The platform adds the verbatim text and preserves the supplied URL/);
+
+    const read = (file) => fs.readFileSync(new URL(file, core), "utf8");
+    const mode = read("modes/oferta.md");
+    const canonical = sections ? selectedEvaluationInstructions({
+      mode, canonicalMode: mode, shared: read("modes/_shared.md"), batch: read("batch/batch-prompt.md"), sections, hasUrl: false,
+    }) : evaluationReportTemplate(mode);
+    let expanded = prompt;
+    for (const [file, text] of excerpts) {
+      const pointer = expanded.split("\n").find(line => line.includes(JSON.stringify(file)));
+      assert.ok(pointer, "each excerpt is referenced by the worker");
+      expanded = expanded.replace(pointer, () => text);
+      assert.ok(!fs.existsSync(file), "excerpts are removed on worker close");
+    }
+    assert.ok(expanded.includes(canonical), "reading the excerpts restores all canonical instructions in order");
+  });
+}
+
+test("CoS uses guarded inline text when the capture fails, differs from the paste, or needs cleaning", async (t) => {
+  const s = setup(t);
+  for (const [index, reason] of ["older paste", "guard changed text", "save failed"].entries()) {
+    const input = URL_A + index;
+    // The inline fallback must itself fit the 64k transport cap. The full
+    // 14,816-character advert is covered by the saved-reference tests above.
+    let jobDescription = ("Fixture analyst vacancy.\n" + JD.repeat(70)).trim();
+    if (reason === "older paste") {
+      await s.run({ input, jobDescription: "An older job description. ".repeat(18) });
+    } else if (reason === "guard changed text") {
+      jobDescription += "\u200BXYZ";
+    } else {
+      fs.renameSync(path.join(s.root, "jds"), path.join(s.root, "previous-captures"));
+      fs.writeFileSync(path.join(s.root, "jds"), "fixture blocking capture");
+    }
+    const out = await s.run({ cliId: "cos", input, jobDescription });
+    assert.match(out.body, /"type":"done"/, reason);
+    assert.deepEqual(JSON.parse(globalThis.cosLaunch.prompt.split("\n").at(-1)), {
+      url: input, posting_text: jobDescription.replace("\u200B", ""),
+    }, reason);
+    assert.equal(globalThis.persisted.jobDescription, jobDescription, reason);
+    assert.equal(globalThis.persisted.url, input, reason);
+  }
 });

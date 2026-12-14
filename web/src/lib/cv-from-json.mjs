@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { cvTemplateAbsolute } from "./run-prompts.mjs";
 import { atsPdfPath } from "./apply/ats-pdf.mjs";
 import { PAGE_FORMATS } from "./page-formats.mjs";
+import { roleIdentity } from "./cv-studio/role-identity.mjs";
 
 async function loadCore(coreRoot, fileName) {
   const href = pathToFileURL(path.join(coreRoot, fileName)).href;
@@ -106,6 +107,62 @@ function compareStart(a, b) {
   return a.month - b.month;
 }
 
+/**
+ * One real job is one experience entry. A model that treats each documented
+ * role as a separate job otherwise emits the same employer and dates two or
+ * three times, each carrying a slice of the bullets. Fold those copies back
+ * into the first entry, keeping every distinct bullet once.
+ *
+ * @param {unknown} experience
+ * @returns {{experience: unknown, merged: {company: string, role: string, dates: string, added: number}[]}}
+ */
+export function mergeDuplicateExperience(experience) {
+  if (!Array.isArray(experience)) return { experience, merged: [] };
+  const byKey = new Map();
+  const groups = new Map();
+  const out = [];
+  for (const entry of experience) {
+    if (!entry || typeof entry !== "object") {
+      out.push(entry);
+      continue;
+    }
+    const key = roleIdentity({ company: entry.company, role: entry.role ?? entry.title, dates: entry.dates ?? entry.period });
+    const existing = key ? byKey.get(key) : undefined;
+    if (!existing) {
+      if (key) byKey.set(key, entry);
+      out.push(entry);
+      continue;
+    }
+    const bullets = Array.isArray(existing.bullets) ? existing.bullets : [];
+    const seen = new Set(bullets.map((bullet) => String(bullet ?? "").toLowerCase().replace(/\s+/g, " ").trim()));
+    let added = 0;
+    for (const bullet of Array.isArray(entry.bullets) ? entry.bullets : []) {
+      const text = String(bullet ?? "").trim();
+      const normalized = text.toLowerCase().replace(/\s+/g, " ").trim();
+      if (!text || seen.has(normalized)) continue;
+      seen.add(normalized);
+      bullets.push(text);
+      added += 1;
+    }
+    existing.bullets = bullets;
+    // Fill a missing location/context from the copy without overwriting the
+    // first entry's own values.
+    for (const [field, value] of Object.entries(entry)) {
+      if (field === "bullets") continue;
+      if (existing[field] == null || existing[field] === "") existing[field] = value;
+    }
+    const group = groups.get(key) ?? {
+      company: String(existing.company ?? ""),
+      role: String(existing.role ?? existing.title ?? ""),
+      dates: String(existing.dates ?? existing.period ?? ""),
+      added: 0,
+    };
+    group.added += added;
+    groups.set(key, group);
+  }
+  return { experience: out, merged: [...groups.values()] };
+}
+
 function titleWarnings(check, payload, cvMd) {
   const cvEntries = check.parseCvExperience(cvMd);
   let tailored;
@@ -167,7 +224,24 @@ export async function materializeTailoredCv({
   ats = false,
 }) {
   if (envelope?.kind === "html" && typeof envelope.html === "string") {
-    return { ok: true, html: envelope.html, warnings: [], ats: null };
+    // A report CV must go through the payload builder: duplicate roles and the
+    // application headline are structural checks that raw HTML cannot be
+    // trusted to satisfy. One-off CVs with no report keep the legacy path.
+    if (reportFile) {
+      return { ok: false, error: "The PDF worker emitted raw HTML. Send the structured CV payload instead so duplicate roles and the application title can be checked." };
+    }
+    let html = envelope.html;
+    const title = await reportJobTitle(coreRoot, dataRoot, reportFile);
+    const escaped = String(title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    if (escaped) {
+      // Accept the class among others and on any heading-like element; a
+      // template may render <h1 class="header-title extra"> instead of a div.
+      const header = /(<([a-z0-9]+)\b[^>]*\bclass=(?:"[^"]*\bheader-title\b[^"]*"|'[^']*\bheader-title\b[^']*')[^>]*>)[^<]*(<\/\2>)/i;
+      const replaced = html.replace(header, `$1${escaped}$3`);
+      if (replaced !== html) html = replaced;
+      else return { ok: false, error: "The HTML envelope has no header-title element, so the application title could not be enforced." };
+    }
+    return { ok: true, html, warnings: [], ats: null };
   }
   if (envelope?.kind !== "json" || envelope.payload === null || typeof envelope.payload !== "object" || Array.isArray(envelope.payload)) {
     return { ok: false, error: "The CV envelope had no JSON payload to build from." };
@@ -191,6 +265,33 @@ export async function materializeTailoredCv({
   // The sheet is envelope.format. The body width is payload.page_format.
   // One value here, or a letter body can be printed on an A4 sheet.
   if (PAGE_FORMATS.has(envelope.format)) payload.page_format = envelope.format;
+
+  // Fold repeated roles before any check reads the experience list. The title
+  // check pairs entries by company/dates and calls three copies ambiguous, so
+  // dedupe first turns that noise into one checked entry.
+  const deduped = mergeDuplicateExperience(payload.experience);
+  if (deduped.merged.length) {
+    payload.experience = deduped.experience;
+    for (const group of deduped.merged) {
+      warnings.push(
+        `Merged a duplicate experience entry for ${group.company} — ${group.role} (${group.dates}) into one role` +
+          (group.added ? `, adding ${group.added} bullet${group.added === 1 ? "" : "s"}.` : "."),
+      );
+    }
+  }
+
+  // The CV exists for one application, so its headline is that application's
+  // job title. Prompting the model is not enough: this is the one field a
+  // reader uses to place the candidate, and a model that "improved" or dropped
+  // it would change what the CV claims. The report header owns the title, so
+  // the backend writes it onto the payload before anything renders.
+  const targetTitle = await reportJobTitle(coreRoot, dataRoot, reportFile);
+  if (targetTitle) {
+    payload.candidate = {
+      ...(payload.candidate && typeof payload.candidate === "object" && !Array.isArray(payload.candidate) ? payload.candidate : {}),
+      title: targetTitle,
+    };
+  }
 
   const titleCheck = await loadCore(coreRoot, "cv-title-check.mjs");
   const titles = titleWarnings(titleCheck, payload, cvMd);
@@ -406,6 +507,25 @@ async function restoreDriftedBullets({ coreRoot, dataRoot, payload, html }) {
 function reportPath(dataRoot, reportFile) {
   if (typeof reportFile !== "string" || !reportFile.trim()) return null;
   return path.isAbsolute(reportFile) ? reportFile : path.join(dataRoot, reportFile);
+}
+
+/**
+ * The application's job title, from the report's own header.
+ *
+ * Read through the core module so the heading parser is the same one retrieval
+ * uses to build the query: the prompt's 1c step and the payload's headline can
+ * never disagree about what job this CV is for. An unreadable report is an
+ * empty title, never a guess.
+ */
+async function reportJobTitle(coreRoot, dataRoot, reportFile) {
+  const report = reportPath(dataRoot, reportFile);
+  if (!report || !fs.existsSync(/* turbopackIgnore: true */ report)) return "";
+  try {
+    const { jobTitleFromReport } = await loadCore(coreRoot, "lib/role-retrieval.mjs");
+    return jobTitleFromReport(fs.readFileSync(/* turbopackIgnore: true */ report, "utf8"));
+  } catch {
+    return "";
+  }
 }
 
 async function keywordWarnings(coreRoot, dataRoot, report, htmlPath) {

@@ -359,3 +359,75 @@ test('locateTailoredPdf: company fallback skips a numbered CV made for another r
     },
   );
 });
+
+test('locateTailoredPdf: an older cv-…-NNN-company name is not served for another report either', async () => {
+  // Standard names start with their report number, which namesOtherReport
+  // reads. The older cv-…-005-acme-… layout does not, so mentionsOtherReport
+  // reads its -NNN- token: report 6 must not be served report 5's CV.
+  await withFixture(
+    [['cv-jane-doe-acme-005-2026-07-26.pdf', 0]],
+    async (outputDir) => {
+      const other = await locateTailoredPdf({ n: '6', company: 'Acme', application: '', kind: 'cv' });
+      assert.ok(!('file' in other), 'report 6 must not be served report 5\'s CV');
+      const own = await locateTailoredPdf({ n: '5', company: 'Acme', application: '', kind: 'cv' });
+      assert.equal('file' in own ? own.file : '', join(outputDir, 'cv-jane-doe-acme-005-2026-07-26.pdf'));
+    },
+  );
+});
+
+test('locateTailoredPdf: two roles at one company are not answered by the company alone', async () => {
+  // The same employer, two tailored roles, two CVs. A company-only link (a
+  // bookmark, a pasted URL) has no report number to tell them apart, so the
+  // newest must not be served as if it were this role's.
+  await withFixture(
+    [
+      ['cv-jane-doe-acme-005-2026-07-26.pdf', 0],
+      ['cv-jane-doe-acme-006-2026-07-27.pdf', 10000],
+    ],
+    async () => {
+      const result = await locateTailoredPdf({ n: '', company: 'Acme', application: '', kind: 'cv' });
+      assert.equal('status' in result ? result.status : 0, 404);
+      assert.match('message' in result ? result.message : '', /one per role/);
+    },
+  );
+});
+
+test('resolveTailoredCv: two roles at one company attach nothing without a role', async () => {
+  await withFixture(
+    [
+      ['cv-jane-doe-acme-005-2026-07-26.pdf', 0],
+      ['cv-jane-doe-acme-006-2026-07-27.pdf', 10000],
+    ],
+    async () => {
+      assert.equal(await resolveTailoredCv('Acme'), null);
+    },
+  );
+});
+
+test('resolveTailoredCv: the role the page names picks its own CV at a shared company', async () => {
+  await withFixture([], async (outputDir) => {
+    const root = dirname(outputDir);
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'reports'));
+    writeFileSync(join(root, 'reports', '018-acme-2026-07-01.md'), '# Acme engineer\n');
+    writeFileSync(join(root, 'reports', '019-acme-2026-07-01.md'), '# Acme manager\n');
+    writeFileSync(join(root, 'data', 'applications.md'), [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 309 | 2026-07-01 | Acme | Engineer | 4.5/5 | Evaluated | | [018](../reports/018-acme-2026-07-01.md) | |',
+      '| 310 | 2026-07-01 | Acme | Manager | 4.5/5 | Evaluated | | [019](../reports/019-acme-2026-07-01.md) | |',
+    ].join('\n'));
+    writeFileSync(join(root, 'tracker-utils.mjs'), [
+      `export const resolveTrackerPath = () => ${JSON.stringify(join(root, 'data', 'applications.md'))};`,
+      `export const resolvePdfIndexPath = () => ${JSON.stringify(join(root, 'data', 'pdf-index.tsv'))};`,
+    ].join('\n'));
+    writeFileSync(join(outputDir, 'cv-jane-doe-acme-018-2026-07-26.pdf'), 'engineer');
+    writeFileSync(join(outputDir, 'cv-jane-doe-acme-019-2026-07-26.pdf'), 'manager');
+
+    assert.equal(await resolveTailoredCv('Acme'), null);
+    assert.equal(
+      await resolveTailoredCv('Acme', undefined, 'Engineer — Acme'),
+      join(outputDir, 'cv-jane-doe-acme-018-2026-07-26.pdf'),
+    );
+  });
+});

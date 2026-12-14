@@ -46,7 +46,12 @@ export async function POST(req: Request, { params }: RouteContext) {
   }
   const text = parseRewrite(run.reply);
   if (!text) return NextResponse.json({ error: MESSAGES["no-answer"] }, { status: 422 });
-  const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored, current].filter((t) => t !== null).join("\n"), summary);
+  const check = await unsupportedRewriteClaims(
+    text,
+    [bullet.base, bullet.tailored, current].filter((t) => t !== null).join("\n"),
+    summary,
+    { reportNum: load.reportNum, reportFile: load.file },
+  );
   if (check.claims.length) return NextResponse.json({ error: MESSAGES.unsupported, claims: check.claims }, { status: 422 });
   const warning = [run.warning, check.warning].filter((item) => item).join(" ") || null;
   return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning });

@@ -4,8 +4,8 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
- *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--source=<path>] [--upload-copy] [--upload-role="Role"]
+ *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--source=<path>]
  *
  * --batch renders every document in a JSON manifest (an array of
  * {input, output, format?, reportNum?}) through ONE shared Chromium instead of
@@ -60,6 +60,17 @@
  * entry (`<!-- visibility: ask -->`) the candidate approved for this document, so
  * the fact gate lets it through. Hidden entries are never allowed. See
  * verify-cv-facts.mjs.
+ *
+ * --source=<path> (repeatable) adds a file to the fact gate's sources for this
+ * render, alongside cv.md and article-digest.md. Same contract as
+ * generate-latex.mjs's flag: it is evidence the caller already trusts, used for
+ * wording the candidate documented outside their CV. The web pdf flow passes the
+ * role-library briefing it retrieved for the vacancy, so a documented task the
+ * tailor placed in the CV is checked against the entry it came from instead of
+ * being rejected as a new claim. CV Studio also passes the base tailored HTML it
+ * loaded, so re-rendering an edited CV accepts the wording and facts that base
+ * already carries instead of re-litigating them against cv.md alone. It never
+ * weakens the metric check for anything absent from every source.
  *
  * --upload-copy also writes a copy of a CV under the name an employer should
  * see, for uploads made by hand (LinkedIn Easy Apply, email):
@@ -1839,7 +1850,7 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
  * @returns {Promise<void>} Resolves when the document passes, or only warns without strict mode.
  * @throws {Error} When the voice check or the fact gate rejects the document, or a warning is fatal under strict mode.
  */
-async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [] } = {}) {
+async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [], sources = [] } = {}) {
   // Imported lazily, by the callers' guard. A static import is resolved at module
   // load whether or not the gate runs, and the page-budget/batch suites copy
   // generate-pdf.mjs alone into a temp workspace — a static import of a sibling
@@ -1850,11 +1861,16 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // fails, which is the correct direction to fail for a fact gate.
   const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
   const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
-  const inputs = factGateInputs();
+  const inputs = factGateInputs(sources);
   // The voice check allows wording the CV, voice-dna.md, and the cv-facts
   // allow lists already have. article-digest.md backs facts, not phrasing.
+  // A --source is the candidate's own documented wording too, so it is allowed
+  // as phrasing evidence without becoming a place to import stock language.
   const cvPath = resolve(workspaceRoot, 'cv.md');
-  const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
+  const source = [
+    existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '',
+    ...sources.filter((file) => existsSync(resolve(file))).map((file) => readFileSync(resolve(file), 'utf-8')),
+  ].join('\n\n');
   const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
   const voiceError = voiceTellMessage(found, label);
   if (voiceError) throw new Error(voiceError);
@@ -1894,9 +1910,13 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
  *
  * @returns {{sourcePaths: string[], configPath: string}}
  */
-function factGateInputs() {
+function factGateInputs(extraSources = []) {
   return {
-    sourcePaths: [resolve(workspaceRoot, 'cv.md'), resolve(workspaceRoot, 'article-digest.md')],
+    sourcePaths: [
+      resolve(workspaceRoot, 'cv.md'),
+      resolve(workspaceRoot, 'article-digest.md'),
+      ...extraSources.map((file) => resolve(file)),
+    ],
     configPath: resolve(workspaceRoot, 'config', 'cv-facts.json'),
   };
 }
@@ -1921,6 +1941,9 @@ async function generatePDF() {
   let skipFactCheck = false;
   let strictFactCheck = false;
   const allowAsk = [];
+  // Extra fact-gate evidence for this render (--source, repeatable). Used by the
+  // web pdf flow for the role-library briefing retrieved for the vacancy.
+  const extraSources = [];
   let uploadCopyFlag = false, uploadRole = '';
 
   // Parse arguments
@@ -2013,6 +2036,18 @@ async function generatePDF() {
       // The space form would otherwise fall through to the positional arms.
       console.error('--allow-ask takes its id after "=": --allow-ask=<id>.');
       process.exit(1);
+    } else if (arg.startsWith('--source=')) {
+      const source = arg.slice('--source='.length).trim();
+      if (!source) {
+        console.error('Invalid --source "". Name a file, e.g. --source=.career-ops-web/role-briefing/011.md.');
+        process.exit(1);
+      }
+      extraSources.push(source);
+    } else if (arg === '--source') {
+      // The space form would fall through to the positional arms and be read as
+      // the input path, silently rendering the wrong file.
+      console.error('--source takes its path after "=": --source=<path>.');
+      process.exit(1);
     } else if (arg === '--skip-fact-check') {
       skipFactCheck = true;
     } else if (arg === '--upload-copy') {
@@ -2061,6 +2096,15 @@ async function generatePDF() {
   // no-op the day someone adds --skip-fact-check to a shared invocation.
   if (strictFactCheck && skipFactCheck) {
     console.error('--strict-fact-check cannot be combined with --skip-fact-check: one runs the fact gate, the other skips it.');
+    process.exit(1);
+  }
+
+  // A named source that does not exist is a mistyped path, not an empty file: a
+  // gate that silently ran without the evidence the caller named would block the
+  // very bullets the flag was passed to support. Same rule as generate-latex.mjs.
+  const missingSources = extraSources.map((source) => resolve(source)).filter((path) => !existsSync(path));
+  if (missingSources.length) {
+    console.error(`--source file not found: ${missingSources.join(', ')}`);
     process.exit(1);
   }
 
@@ -2127,12 +2171,12 @@ async function generatePDF() {
       console.error('--upload-copy is not valid with --batch. Render the CV you are about to upload on its own.');
       process.exit(1);
     }
-    return runBatchFromManifest(batchManifestPath, { format, flagFormat, country, flagBudget, profileBudget, allowReorder, allowNonChronological, skipFactCheck, strictFactCheck, allowAsk });
+    return runBatchFromManifest(batchManifestPath, { format, flagFormat, country, flagBudget, profileBudget, allowReorder, allowNonChronological, skipFactCheck, strictFactCheck, allowAsk, extraSources });
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
-    console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--source=<path>] [--upload-copy] [--upload-role="Role"]');
+    console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--source=<path>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
     console.error('{input, output, format?, country?, reportNum?, kind?}) through one shared Chromium and writes');
@@ -2236,7 +2280,7 @@ async function generatePDF() {
 
   // Fact gate, on the normalized HTML: the document that actually prints.
   if (!skipFactCheck) {
-    if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk });
+    if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk, sources: extraSources });
     else warnFactGateNotRun();
   }
 
@@ -2451,7 +2495,7 @@ async function runBatchFromManifest(manifestPath, globals) {
       // Same gate, same guard and same place as the single render. A blocked
       // entry throws into the catch below: it is recorded as failed and never
       // reaches Chromium, and the rest of the batch still renders.
-      if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [] });
+      if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [], sources: globals.extraSources ?? [] });
       const entryBudget = pageBudgetFor(resolveArtifactKind(entryKind, entryOutput).kind, globals.flagBudget, globals.profileBudget);
 
       entries.push({

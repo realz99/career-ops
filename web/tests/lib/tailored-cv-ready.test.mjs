@@ -39,6 +39,25 @@ test("a rejected index row is not rescued by a matching name", () => {
   );
 });
 
+test("a company with two roles' CVs offers no View link when the report number is unknown", () => {
+  // The company-only route answers 404 for several roles; a row whose report
+  // cell did not parse asks exactly that, so the button must stay off.
+  const filenames = [
+    "cv-jane-doe-005-sundial-pharmacy-2026-01-02.pdf",
+    "cv-jane-doe-006-sundial-pharmacy-2026-01-03.pdf",
+  ];
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy" }), false);
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: 6 }), true);
+});
+
+test("an older cv-…-NNN-company name for another report is not this report's", () => {
+  // The viewer's company scan refuses these too, so the button must not show
+  // when only the other role's CV is on disk.
+  const filenames = ["cv-jane-doe-sundial-pharmacy-005-2026-01-02.pdf"];
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: 6 }), false);
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: 5 }), true);
+});
+
 test("a numbered cv for another report of the same company is not this report's", () => {
   // Report 81 had no CV of its own and was shown report 80's.
   const filenames = ["080-sundial-pharmacy-cv-jane-doe-2026-01-02.pdf"];

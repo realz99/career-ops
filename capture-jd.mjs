@@ -445,6 +445,72 @@ function pastedBody({ company, role, date, text }) {
 }
 
 /**
+ * Record (or replace) the posting link on a saved pasted advert.
+ *
+ * A `local:jds/…` row has no URL of its own, and giving the row one would stop
+ * it citing the archive the user pasted. The link therefore belongs on the
+ * archive: the same `- **URL:** …` field a URL capture writes in its header.
+ * Later reads (the advert page, an evaluation of the saved text) then see where
+ * the advert came from, and the row keeps pointing at the text itself.
+ *
+ * @param {object} input
+ * @param {string} input.reference  `local:jds/{file}.md` (a pasted capture).
+ * @param {string} input.url        The posting link the user found later.
+ * @param {string} [input.dataRoot] Defaults to getCareerOpsRoot().
+ * @returns {{ok: true, reference: string, url: string, previous: string|null, file: string} | {ok: false, error: string}}
+ */
+export function attachCaptureUrl(input = {}) {
+  const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
+  const name = reference.startsWith(JD_REF_PREFIX) ? reference.slice(JD_REF_PREFIX.length) : '';
+  // One plain file directly under jds/, exactly what jd-local.mjs will read back.
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')
+    || Buffer.byteLength(name, 'utf8') > MAX_PASTED_NAME_BYTES
+    || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*\.(?:md|txt)$/u.test(name)) {
+    return { ok: false, error: 'That is not a job description saved by career-ops (expected local:jds/{file}.md).' };
+  }
+  let url;
+  try {
+    url = validateCaptureUrl(input.url);
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+  const file = path.join(path.resolve(input.dataRoot || getCareerOpsRoot()), 'jds', name);
+  let text;
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { ok: false, error: `The saved job description ${reference} is missing.` };
+    if (stat.isSymbolicLink()) return { ok: false, error: 'That saved job description is a link, not a file, so it was not changed.' };
+    if (!stat.isFile()) return { ok: false, error: 'That saved job description is not a regular file, so it was not changed.' };
+    text = readFileSync(file, 'utf-8');
+  } catch {
+    return { ok: false, error: `The saved job description ${reference} could not be read.` };
+  }
+
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const rule = lines.indexOf('---');
+  const headerEnd = rule === -1 ? lines.length : rule;
+  const urlLine = lines.findIndex((line, i) => i < headerEnd && /^- \*\*URL:\*\*/.test(line));
+  const sourceLine = lines.findIndex((line, i) => i < headerEnd && /^- \*\*Source:\*\*/.test(line));
+  if (rule === -1 && urlLine < 0 && sourceLine < 0) {
+    return { ok: false, error: 'That saved job description has no capture header to record a link in.' };
+  }
+  const previous = urlLine >= 0 ? lines[urlLine].replace(/^- \*\*URL:\*\*\s*/, '').trim() : '';
+  if (urlLine >= 0) {
+    lines[urlLine] = `- **URL:** ${url}`;
+  } else if (sourceLine >= 0) {
+    // The capture was written without a link, and its Source line says so.
+    // Keep the provenance truthful now that a link is known.
+    lines[sourceLine] = '- **Source:** pasted job description';
+    lines.splice(sourceLine + 1, 0, `- **URL:** ${url}`);
+  } else {
+    lines.splice(headerEnd, 0, `- **URL:** ${url}`);
+  }
+  atomicWrite(file, lines.join(eol), { followSymlinks: false });
+  return { ok: true, reference, url, previous: previous && previous !== '(pasted)' ? previous : null, file };
+}
+
+/**
  * Archive a pasted JD under jds/ and, unless `pipeline` is false, record it as
  * one Pending `local:jds/…` row. The same text twice resolves to the same file
  * and the same row, so pasting it again changes nothing. Evaluate (`pipeline:
@@ -834,7 +900,7 @@ export async function captureJd(input = {}) {
 
 function parseArgs(argv) {
   const out = { flags: {}, positional: [] };
-  const takesValue = new Set(['--url', '--text-file', '--company', '--role', '--title', '--find']);
+  const takesValue = new Set(['--url', '--text-file', '--company', '--role', '--title', '--find', '--attach']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') { out.flags.help = true; continue; }
@@ -876,6 +942,7 @@ Flags:
   --commit           Stage only this capture and data/pipeline.md and commit.
   --push             With --commit, also push (never implied).
   --find <url>       Print the capture already stored for this URL, if any.
+  --attach <ref>     Record --url on an existing saved advert (local:jds/{file}.md).
   --json             Machine-readable result on stdout.
 
 Without JD text only the pipeline row is written. Captures are deduplicated by
@@ -913,6 +980,22 @@ async function main(argv) {
       const [, metadata, jd] = /^([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(readFileSync(found.path, 'utf8')) || [];
       if (metadata?.includes('(career-ops capture)') && jd?.trim()) console.log(jd.trim());
     } else if (found) console.log(flags.json ? JSON.stringify(found) : found.path);
+    return 0;
+  }
+
+  // Attach mode: a pasted advert's archive has no URL, so the link the user
+  // found later is recorded on the archive, not in its pipeline row.
+  if (typeof flags.attach === 'string') {
+    if (!flags.url) {
+      console.error('capture-jd: --attach needs --url <posting-url>. See --help.');
+      return 2;
+    }
+    const attached = attachCaptureUrl({ reference: flags.attach, url: String(flags.url) });
+    if (!attached.ok) {
+      console.error(`capture-jd: ${attached.error}`);
+      return 2;
+    }
+    console.log(flags.json ? JSON.stringify(attached, null, 2) : `posting link saved for ${attached.reference}: ${attached.url}`);
     return 0;
   }
 

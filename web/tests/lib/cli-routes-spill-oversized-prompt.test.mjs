@@ -45,6 +45,18 @@ test('a route that spawns a CLI also spills an oversized prompt', () => {
     `these CLI routes pass their prompt straight into argv: ${offenders.join(", ")}`);
 });
 
+test('the CoS evaluation route delivers its prompt on stdin, not a spilled argv or file pointer', () => {
+  const text = readFileSync(join(API, "run", "route.ts"), "utf8");
+  assert.match(text, /const cosEvaluation = kind === "evaluate" && cliId === "cos"/);
+  assert.match(text, /cosEvaluation \? \["-p"\] : spilledArgs/);
+  assert.match(text, /spawnHeadlessCli\([\s\S]*cosStdinPrompt/);
+  assert.match(text, /const cosStdinPrompt = cosEvaluation \? prompt : undefined/);
+  assert.match(text, /localJd\?\.ok \|\| pastedJd \|\| prefetchedJd \|\| closedEvidence/);
+  assert.match(text, /hasUrl: false/);
+  assert.match(text, /promptBudgetError/);
+  assert.match(text, /maxPromptChars/);
+});
+
 test('a route that spills gives the spawn the spilled argv, not the raw one', () => {
   // Spilling and then spawning with the original argv would look right and fail
   // exactly as before, so the call has to use what the spill returned.

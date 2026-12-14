@@ -20,6 +20,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { companySlug } from '../company-slug.mjs';
+import { reportKey } from '../report-cell.mjs';
+
+/** Corporate suffixes that can follow an employer's name without changing it. */
+const COMPANY_SUFFIXES = new Set([
+  'ltd', 'limited', 'plc', 'inc', 'llc', 'co', 'corp', 'corporation', 'gmbh',
+  'group', 'holdings', 'uk', 'international',
+]);
+
+/**
+ * True when two company labels name the same employer for the purpose of
+ * serving a document: equal slugs, or one slug plus only corporate suffixes
+ * ("OFGEM" / "OFGEM Ltd"). A shorter label is NOT the same employer — "Acme"
+ * must never claim "Acme Bank"'s file, the same rule matchesTailoredCv keeps.
+ *
+ * @param {unknown} left
+ * @param {unknown} right
+ */
+export function sameCompanyName(left, right) {
+  const a = companySlug(typeof left === 'string' ? left : '')?.slug ?? '';
+  const b = companySlug(typeof right === 'string' ? right : '')?.slug ?? '';
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (!long.startsWith(`${short}-`)) return false;
+  return long.slice(short.length + 1).split('-').every((part) => COMPANY_SUFFIXES.has(part));
+}
+
 /**
  * True when `token` appears in `filenameLower` delimited by non-alphanumerics,
  * so "acme" does not match "acmecorp". This is the ONE boundary test in the
@@ -106,14 +134,78 @@ export function standardKind(filenameLower, slug) {
 export function namesOtherReport(filenameLower, reportNumber) {
   if (reportNumber == null || !/^\d+$/.test(String(reportNumber).trim())) return false;
   if (!STANDARD_NAME.test(filenameLower)) return false;
-  const own = filenameLower.match(/^(\d+)-/)[1];
-  const strip = (v) => String(v).trim().replace(/^0+(?=\d)/, '');
-  return strip(own) !== strip(reportNumber);
+  return reportKey(filenameLower.match(/^(\d+)-/)[1]) !== reportKey(reportNumber);
 }
 
 /** True when the name is in the standard layout, whatever its kind. */
 export function isStandardName(filenameLower) {
   return STANDARD_NAME.test(filenameLower);
+}
+
+/**
+ * True when a non-standard name carries a three-digit report token other than
+ * `reportNumber`. Older tailored files (`cv-{candidate}-{report}-{company}-
+ * {date}.html`) do not start with the report number, so `namesOtherReport`
+ * cannot see them. Without this guard a report with no indexed CV and the same
+ * company slug as an earlier report opens the earlier report's CV.
+ *
+ * Only three-digit tokens count: a date (`2026`) or a candidate slug must not
+ * look like a report number.
+ *
+ * @param {string} filenameLower
+ * @param {string | number | null | undefined} reportNumber
+ */
+export function mentionsOtherReport(filenameLower, reportNumber) {
+  if (reportNumber == null || !/^\d+$/.test(String(reportNumber).trim())) return false;
+  const own = reportKey(reportNumber);
+  const tokens = filenameLower.match(/(?:^|[-_])(\d{3})(?:[-_]|$)/g) ?? [];
+  return tokens.some((token) => reportKey(token.replace(/[^0-9]/g, "")) !== own);
+}
+
+/**
+ * The report number a filename carries, normalised (`006` -> `6`), or null when
+ * it carries none. A standard name starts with it; an older tailored name
+ * carries it as a `-NNN-` token, the same one mentionsOtherReport reads.
+ * Dates are four digits, so the first three-digit token is the report.
+ * A candidate slug that happens to carry three digits can read as one: the
+ * tokens are the best signal a filename offers, and both callers only use it
+ * to refuse a file, never to pick one.
+ *
+ * One employer can have several tailored CVs, one per role, each written for
+ * its own report. A company-only lookup that picks the newest would hand this
+ * request the other role's CV, so the resolver compares these tokens to tell
+ * one report from another (#2599).
+ *
+ * @param {string} filenameLower
+ * @returns {string | null}
+ */
+export function reportToken(filenameLower) {
+  if (typeof filenameLower !== "string" || !filenameLower) return null;
+  const lead = /^(\d{3,})-/.exec(filenameLower);
+  if (lead) return reportKey(lead[1]);
+  const token = /(?:^|[-_])(\d{3})(?:[-_]|$)/.exec(filenameLower);
+  return token ? reportKey(token[1]) : null;
+}
+
+/**
+ * The distinct reports among `files`, by reportToken. One employer can have
+ * several tailored roles, each written for its own report; a company-only
+ * lookup with more than one entry here has nothing to tell them apart and must
+ * refuse rather than pick the newest. One implementation, because the route
+ * (cv-pdf-file.ts), the apply resolver (apply/cv.ts) and the View-link
+ * readiness check (tailored-cv-ready.mjs) all ask this same question and must
+ * give the same answer.
+ *
+ * @param {Iterable<string>} files filenames, lower-cased or not
+ * @returns {Set<string>}
+ */
+export function distinctReportTokens(files) {
+  const tokens = new Set();
+  for (const file of files ?? []) {
+    const token = reportToken(String(file).toLowerCase());
+    if (token) tokens.add(token);
+  }
+  return tokens;
 }
 
 /**

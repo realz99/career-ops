@@ -9,16 +9,20 @@ import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data
 import { atomicWrite, atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
-import { matchesTailoredCv, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
+import { matchesTailoredCv, mentionsOtherReport, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
 import { MAX_TRIM_ATTEMPTS } from "@/lib/cv-trim.mjs";
 import { markTrackerReady, OVERFLOW_DRAFT_RE, spawnGeneratePdf, undeliveredRenderError } from "@/lib/pdf-render.mjs";
+import { repairConfirmedFactBlockers } from "@/lib/fact-repair.mjs";
 import { escapeHtml, htmlText, parseBlocks, renderBlocks, type BlockTree } from "./html-blocks.mjs";
-import { parseBaseCv } from "./base-cv.mjs";
+import { parseBaseCv, reportBaseDocument, reportBasePath } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
+import { studioRenderSources } from "./render-sources.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
-import { buildStudioDoc, compactStudioHtml, emptyEdits, parseEdits, resolveStudio, trimStudioEdits, type StudioDoc, type StudioEdits } from "./studio.mjs";
+import { buildStudioDoc, compactStudioHtml, emptyEdits, migrateStudioEdits, parseEdits, resolveStudio, trimStudioEdits, type StudioDoc, type StudioEdits } from "./studio.mjs";
 import { refreshReportForCompleteCoverage, updateTrackerScore } from "./report-refresh.mjs";
+import { roleBriefingPath } from "@/lib/role-briefing.mjs";
+import { confirmationPath } from "@/lib/confirmation-path.mjs";
 
 const EDITED_SUFFIX = "-edited";
 
@@ -38,7 +42,7 @@ export type PdfExportFailure = { ok: false; error: string };
 export type StudioRenderProgress = { stage: string; label: string; percent: number };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; recovered: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -90,6 +94,7 @@ async function findTailoredHtml(reportNum: string, slug: string): Promise<string
         return name.endsWith(".html") && !name.endsWith(`${EDITED_SUFFIX}.html`) && !name.endsWith("-ats.html");
       })
       .filter((f) => matchesTailoredCv(f.toLowerCase(), slug))
+      .filter((f) => !mentionsOtherReport(f.toLowerCase(), reportNum))
       .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
   } catch {
     return null;
@@ -126,7 +131,7 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
 
   let cvMd = "";
   try {
-    cvMd = fs.readFileSync(path.join(careerOpsRoot(), "cv.md"), "utf8");
+    cvMd = fs.readFileSync(reportBasePath(careerOpsRoot(), id.reportNum), "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
@@ -158,12 +163,32 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const { edits, stale } = parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false };
+  let parsed = parseEdits(raw, sourceHash);
+  let recovered = false;
+  if (parsed?.stale && raw && typeof raw === "object") {
+    const oldHash = (raw as { sourceHash?: unknown }).sourceHash;
+    const previous = typeof oldHash === "string" ? parseEdits(raw, oldHash) : null;
+    const migrated = previous && !previous.stale ? migrateStudioEdits(previous.edits, doc) : null;
+    if (migrated) {
+      parsed = { edits: migrated, stale: false };
+      recovered = true;
+    }
+  }
+  const { edits, stale } = parsed ?? { edits: emptyEdits(sourceHash), stale: false };
   for (const use of Object.values(edits.use)) {
     if (use.kind === "custom") use.keywords = keywordsIn(use.text);
   }
+  // Added roles carry keywords for coverage. Recompute them from the current
+  // report so a role saved before a re-evaluation cannot keep stale matches,
+  // and drop a role whose experience section no longer exists.
+  edits.addedRoles = edits.addedRoles
+    .filter((role) => doc.sections.some((section) => section.id === role.sectionId && section.kind === "experience"))
+    .map((role) => ({
+      ...role,
+      keywords: keywordsIn([role.company, role.role, role.period, role.location, ...role.bullets].filter(Boolean).join("\n")),
+    }));
   const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, recovered, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
 }
 
 function readPdfExport(raw: unknown): PdfExportFailure | null {
@@ -249,27 +274,64 @@ type CvVoice = {
   candidateOwnWords: (root: string) => string;
 };
 
+/**
+ * The extra files the save gate trusts for one report, in one place: the
+ * vacancy briefing, the candidate's confirmation, the report's own base
+ * history and the pre-edit tailored HTML. generate-pdf.mjs adds cv.md and
+ * article-digest.md itself, so both are omitted here.
+ */
+function factSourcesForReport(root: string, reportNum: string, baseHtml: string | null): string[] {
+  return studioRenderSources({
+    evidence: roleBriefingPath(root, reportNum),
+    confirmation: confirmationPath(root, reportNum),
+    baseDocument: reportBaseDocument(root, reportNum),
+    baseHtml,
+    isContainedFile: (file) => isRegularContainedFile(file, path.join(root, "output")),
+  });
+}
+
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
-export async function unsupportedRewriteClaims(text: string, bulletText: string, summary = false): Promise<{ claims: string[]; warning: string | null }> {
+export async function unsupportedRewriteClaims(
+  text: string,
+  bulletText: string,
+  summary = false,
+  options: { reportNum?: string; reportFile?: string } = {},
+): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
   const { verifyFacts, auditClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
   const cvPath = path.join(root, "cv.md");
+  // The same evidence the save gate uses, so a rewrite the Studio offers is
+  // not rejected on save and a true rewrite is not rejected here. Without the
+  // report's own base, a documented base bullet is checked against cv.md from
+  // a different role family.
+  const baseHtml = options.reportNum && options.reportFile
+    ? path.join(root, "output", options.reportFile)
+    : null;
+  const extraSources = options.reportNum ? factSourcesForReport(root, options.reportNum, baseHtml) : [];
   // Checked as the list item it will render as: the PDF gate anchors each
   // <li> to its source bullet (bullet drift, #1411), and a bare string is not
   // a list item, so a rewrite that changed the verb would pass here and then
   // block the render on save.
   const html = summary ? `<p>${escapeHtml(text)}</p>` : `<ul><li>${escapeHtml(text)}</li></ul>`;
-  const cv = verifyFacts(html, { sourcePaths: [cvPath, path.join(root, "article-digest.md")], configPath: path.join(root, "config", "cv-facts.json") });
-  // Wording evidence is cv.md, same as the PDF gate. The tailored bullet is
-  // not the candidate's own words. The fact audit below stays on this bullet.
-  let cvText = "";
-  try {
-    cvText = fs.readFileSync(cvPath, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
-  const issues = voice.voiceIssues(text, `${cvText}\n${voice.candidateOwnWords(root)}`);
+  const cv = verifyFacts(html, {
+    sourcePaths: [cvPath, path.join(root, "article-digest.md"), ...extraSources],
+    configPath: path.join(root, "config", "cv-facts.json"),
+  });
+  // Wording evidence matches the save gate: cv.md plus the render's extra
+  // sources. The tailored bullet is not the candidate's own words; the fact
+  // audit below stays on this bullet.
+  const voiceText = [cvPath, ...extraSources]
+    .flatMap((file) => {
+      try {
+        return [fs.readFileSync(file, "utf8")];
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        return [];
+      }
+    })
+    .join("\n");
+  const issues = voice.voiceIssues(text, `${voiceText}\n${voice.candidateOwnWords(root)}`);
   const tells = issues.filter((issue) => issue.kind === "banned-phrase").map((issue) => issue.value);
   const claims = [...new Set([...unsupportedClaims(cv, auditClaims(text, bulletText)), ...tells])];
   return { claims, warning: voice.voiceDashWarning(issues) };
@@ -330,14 +392,14 @@ function refreshEvaluationAfterSave(load: Extract<StudioLoad, { ok: true }>, key
 export async function renderEditedPdf(
   load: Extract<StudioLoad, { ok: true }>,
   edits: StudioEdits,
-  options: { onProgress?: (progress: StudioRenderProgress) => void } = {},
+  options: { onProgress?: (progress: StudioRenderProgress) => void; save?: boolean } = {},
 ): Promise<RenderOutcome> {
   const root = careerOpsRoot();
   const progress = (stage: string, label: string, percent: number) => options.onProgress?.({ stage, label, percent });
   progress("preparing", "Preparing the full CV", 5);
   let finalEdits = edits;
   let resolved = resolveStudio(load.doc, finalEdits);
-  let sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added });
+  let sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added, roles: resolved.roles });
   let html = sourceHtml;
   const outDir = path.join(root, "output");
   const editedStem = path.join(outDir, load.file.replace(/\.html$/i, EDITED_SUFFIX));
@@ -349,8 +411,15 @@ export async function renderEditedPdf(
   // template may have no @page size rule until the PDF renderer adds it.
   const format = /(?:\bsize:\s*a4\b|\bmax-width:\s*210mm\b)/i.test(html) ? "a4" : "letter";
   const coreRoot = resolveCodeRoot(process.cwd(), process.env);
+  // What this re-render trusts: the vacancy briefing, the candidate's
+  // confirmation, the report's base CV history, and the base tailored HTML
+  // Studio loaded. The base document is why a bullet from that history (the
+  // 013 BA/PMO base, say) is not re-litigated against campaign cv.md alone.
+  // The policy lives in render-sources.mjs so it can be tested without
+  // spawning a render.
+  const sources = factSourcesForReport(root, load.reportNum, path.join(outDir, load.file));
   progress("validating", "Validating facts and page count", 18);
-  let render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+  let render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sources });
   const trimWarnings: string[] = [];
 
   const overflowMessage = () => /CV is \d+ pages?; the allowed maximum is \d+ pages?\./.exec(render.stderr)?.[0] ?? null;
@@ -366,7 +435,7 @@ export async function renderEditedPdf(
     removeOverflowDraft();
     html = compactStudioHtml(sourceHtml, density);
     atomicWrite(editedHtml, html);
-    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sources });
     if (render.delivered) trimWarnings.push(`${over} Compressed the print layout to retain the full experience evidence.`);
   }
 
@@ -378,12 +447,30 @@ export async function renderEditedPdf(
     progress("balancing", `Balancing role detail, pass ${attempt} of ${MAX_TRIM_ATTEMPTS}`, 65 + attempt * 7);
     finalEdits = trimmed.edits;
     resolved = resolveStudio(load.doc, finalEdits);
-    sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added });
+    sourceHtml = renderBlocks(load.tree, resolved.view, { added: resolved.added, roles: resolved.roles });
     html = compactStudioHtml(sourceHtml, 2);
     removeOverflowDraft();
     atomicWrite(editedHtml, html);
-    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum });
+    render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sources });
     trimWarnings.push(`${over} Balanced the CV to fit (pass ${attempt}): removed ${trimmed.removed.length} lower-priority bullet(s) while retaining at least three substantive bullets in each established role.`);
+  }
+  // The same candidate-confirmed evidence repair the PDF flow uses. Studio
+  // edits can introduce a phrase cv.md does not contain; when this report has
+  // an explicit confirmation, record the allowed claims and retry once.
+  if (!render.delivered && /Fact check failed/i.test(render.stderr)) {
+    const repair = await repairConfirmedFactBlockers({
+      coreRoot,
+      dataRoot: root,
+      reportNum: load.reportNum,
+      html: fs.readFileSync(editedHtml, "utf8"),
+      failure: render.stderr,
+      baseHtml: path.join(outDir, load.file),
+    });
+    if (repair.error) trimWarnings.push(repair.error);
+    if (repair.repaired) {
+      trimWarnings.push(...repair.warnings);
+      render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot, dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sources });
+    }
   }
   // A render over a warn-only page budget exits 0 but leaves nothing at
   // editedPdf (the PDF went to a sibling .overflow.pdf draft, #6377), so the
@@ -395,7 +482,9 @@ export async function renderEditedPdf(
     return { ok: false, error: undeliveredRenderError(render, editedPdf) };
   }
   const warnings = [...trimWarnings, ...render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean)];
-  saveEdits(load.reportNum, finalEdits);
+  // The save route writes the draft only after a successful render, and only
+  // when no newer autosave landed during it. Other callers keep the default.
+  if (options.save !== false) saveEdits(load.reportNum, finalEdits);
   progress("indexing", "Saving the PDF for Apply", 92);
   const mark = await markTrackerReady({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, reportNum: load.reportNum });
   if (!mark.ok) warnings.push(`PDF rendered, but the tracker's PDF column was not updated${mark.data?.error ? `: ${mark.data.error}` : "."}`);

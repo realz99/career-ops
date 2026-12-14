@@ -468,20 +468,24 @@ function buildCompetencies(entries, partial) {
     .join('\n      ');
 }
 
-function buildExperience(entries, partial) {
-  if (!Array.isArray(entries) || entries.length === 0) return '';
+/** One employer written with different spacing, case or punctuation. */
+function employerKey(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** One role's HTML from the section partial, or the built-in fallback. */
+function renderExperienceEntry(e, partial) {
   if (!partial) {
-    return entries.filter(e => hasRequiredFields(e, 'experience', 'html')).map(e => {
-      const bullets = Array.isArray(e.bullets)
-        ? e.bullets.filter(Boolean).map(b => `        <li>${escapeHtml(b)}</li>`).join('\n')
-        : '';
-      const location = e.location
-        ? `\n    <div class="job-location">${escapeHtml(e.location)}</div>`
-        : '';
-      const context = e.context
-        ? `\n    <div class="job-context">${escapeHtml(e.context)}</div>`
-        : '';
-      return `<div class="job">
+    const bullets = Array.isArray(e.bullets)
+      ? e.bullets.filter(Boolean).map(b => `        <li>${escapeHtml(b)}</li>`).join('\n')
+      : '';
+    const location = e.location
+      ? `\n    <div class="job-location">${escapeHtml(e.location)}</div>`
+      : '';
+    const context = e.context
+      ? `\n    <div class="job-context">${escapeHtml(e.context)}</div>`
+      : '';
+    return `<div class="job">
     <div class="job-header">
       <span class="job-company">${escapeHtml(e.company)}</span>
       <span class="job-period">${escapeHtml(e.dates || e.period || '')}</span>
@@ -491,26 +495,105 @@ function buildExperience(entries, partial) {
 ${bullets}
     </ul>
   </div>`;
-    }).join('\n  ');
   }
 
   const { entryTemplate, blocks } = partial;
-  return entries.filter(e => hasRequiredFields(e, 'experience', 'html')).map(e => {
-    const bullets = Array.isArray(e.bullets)
-      ? e.bullets.filter(Boolean).map(b => `<li>${escapeHtml(b)}</li>`).join('\n    ')
-      : '';
-    const blockValues = new Map([
-      ['LOCATION_BLOCK', { value: escapeHtml(e.location || ''), present: Boolean(e.location) }],
-      ['CONTEXT_BLOCK', { value: escapeHtml(e.context || ''), present: Boolean(e.context) }],
-    ]);
-    return fillEntry(entryTemplate, blocks, {
-      COMPANY: escapeHtml(e.company || ''),
-      PERIOD: escapeHtml(e.dates || e.period || ''),
-      ROLE: escapeHtml(e.role || ''),
-      LOCATION: escapeHtml(e.location || ''),
-      CONTEXT: escapeHtml(e.context || ''),
-      BULLETS: bullets,
-    }, blockValues);
+  const bullets = Array.isArray(e.bullets)
+    ? e.bullets.filter(Boolean).map(b => `<li>${escapeHtml(b)}</li>`).join('\n    ')
+    : '';
+  const blockValues = new Map([
+    ['LOCATION_BLOCK', { value: escapeHtml(e.location || ''), present: Boolean(e.location) }],
+    ['CONTEXT_BLOCK', { value: escapeHtml(e.context || ''), present: Boolean(e.context) }],
+  ]);
+  return fillEntry(entryTemplate, blocks, {
+    COMPANY: escapeHtml(e.company || ''),
+    PERIOD: escapeHtml(e.dates || e.period || ''),
+    ROLE: escapeHtml(e.role || ''),
+    LOCATION: escapeHtml(e.location || ''),
+    CONTEXT: escapeHtml(e.context || ''),
+    BULLETS: bullets,
+  }, blockValues);
+}
+
+/**
+ * The template's own `.job` opening tag and the role markup inside it, or null
+ * when the partial has no such wrapper. Keeping the tag matters: a template may
+ * style the block with extra classes or attributes, and a group must not drop them.
+ */
+function splitJobWrapper(html) {
+  const match = /^\s*(<div\b[^>]*class="(?:[^"]*\s)?job(?:\s+[^"]*)?"[^>]*>)([\s\S]*)<\/div>\s*$/.exec(html);
+  return match ? { open: match[1], inner: match[2].trim() } : null;
+}
+
+/** Drop the employer and location elements a later role in the group leaves empty. */
+function stripEmptyJobFields(html) {
+  // A later role in the group has no employer or location of its own; the empty
+  // elements are stripped so a counter or parser does not read a phantom second
+  // employer inside the one block. The class match is bounded like the wrapper,
+  // so `not-job-company` or `job-company-name` is not treated as this field.
+  return html.replace(/<(span|div)\b[^>]*class="(?:[^"]*\s)?job-(?:company|location)(?:\s[^"]*)?"[^>]*>\s*<\/\1>\s*/g, '');
+}
+
+/**
+ * A group prints the employer once, above both roles. Hoist the first role's
+ * company and location to the top of the block so the second title is never
+ * left reading like a job with no employer. Only direct text-only divs are
+ * moved; a template that wraps these fields in its own header keeps its
+ * layout rather than losing the wrapper.
+ */
+function hoistEmployerFields(inner) {
+  // Bounded class match, same contract as stripEmptyJobFields: a `not-job-company`
+  // or `job-company-name` element is not this field.
+  const field = /<div\b[^>]*class="(?:[^"]*\s)?job-(?:company|location)(?:\s[^"]*)?"[^>]*>[^<]*<\/div>\s*/gi;
+  const found = [...inner.matchAll(field)];
+  const company = found.find((match) => /\bjob-company\b/.test(match[0]));
+  // Only a block whose employer is itself a direct div can be reordered. A
+  // template that keeps the employer in its own `.job-header` already leads
+  // with it; moving just the location out would print the city above the
+  // company. Leave that layout alone rather than half-hoisting it.
+  if (!company) return inner;
+  if (/class="[^"]*\bjob-header\b[^"]*"/i.test(inner.slice(0, company.index))) return inner;
+  return `${found.map((match) => match[0].trim()).join('\n  ')}\n  ${inner.replace(field, '').trimStart()}`;
+}
+
+function buildExperience(entries, partial, repeatEmployer = false) {
+  if (!Array.isArray(entries) || entries.length === 0) return '';
+  const valid = entries.filter(e => hasRequiredFields(e, 'experience', 'html'));
+  // Some applications want the employer on every role (the user reads a missing
+  // repeat as a blank company), so a payload can opt out of the same-employer
+  // grouping rather than relying on the continuation heading.
+  if (repeatEmployer) return valid.map((entry) => renderExperienceEntry(entry, partial)).join('\n  ');
+  // One employer, one block. A promotion or title change at the same company
+  // used to print the employer name again for each role, which reads as a
+  // duplicate job. Keep the roles and their own date ranges, but show the
+  // employer once at the top of the group.
+  const groups = [];
+  for (const entry of valid) {
+    const key = employerKey(entry.company);
+    const last = groups[groups.length - 1];
+    if (key && last && last.key === key) last.entries.push(entry);
+    else groups.push({ key, entries: [entry] });
+  }
+  return groups.map(({ entries: group }) => {
+    if (group.length === 1) return renderExperienceEntry(group[0], partial);
+    const [first] = group;
+    const roles = group.map((entry, index) => {
+      const part = splitJobWrapper(renderExperienceEntry({
+        ...entry,
+        company: index === 0 ? entry.company : '',
+        // Keep a location that moved with the promotion; drop a repeat.
+        location: index === 0 || entry.location !== first.location ? entry.location : '',
+      }, partial));
+      return part && { ...part, inner: stripEmptyJobFields(part.inner) };
+    });
+    // A partial with no `.job` wrapper cannot carry a group: print the roles
+    // separately rather than merging them into one undelimited block.
+    if (roles.some((part) => !part)) return group.map((entry) => renderExperienceEntry(entry, partial)).join('\n  ');
+    // Employer first, then both role titles beneath it. The employer is printed
+    // once, so the block still reads as one job; without the heading the second
+    // role looked like an unnamed job of its own.
+    const [firstRole, ...laterRoles] = roles;
+    return `${firstRole.open}\n  ${[hoistEmployerFields(firstRole.inner), ...laterRoles.map((part) => part.inner)].join('\n  ')}\n  </div>`;
   }).join('\n  ');
 }
 
@@ -799,7 +882,7 @@ function renderReport(payload, partials) {
     SECTION_COMPETENCIES: escapeHtml(sectionTitles.competencies),
     COMPETENCIES: buildCompetencies(payload.competencies, partials.get('competencies')),
     SECTION_EXPERIENCE: escapeHtml(sectionTitles.experience),
-    EXPERIENCE: buildExperience(payload.experience, partials.get('experience')),
+    EXPERIENCE: buildExperience(payload.experience, partials.get('experience'), payload.repeat_employer === true),
     SECTION_PROJECTS: escapeHtml(sectionTitles.projects),
     PROJECTS: buildProjects(payload.projects, partials.get('projects')),
     SECTION_EDUCATION: escapeHtml(sectionTitles.education),
@@ -859,6 +942,17 @@ function renderHtml(template, payload, templatePath) {
   html = stripEmptySections(html, payload, 'html');
 
   html = fillTemplateTokens(html, substitutions);
+  // Opt-in page flow: a long CV can set split_roles so a role block may break
+  // across pages instead of leaving a gap. The class stays on the body so the
+  // shared template's default .job rule is unchanged for every other CV.
+  if (payload.split_roles === true) {
+    html = html.replace(/<body(\s[^>]*)?>/, (match, attrs = '') => {
+      if (/\bclass="/.test(attrs)) {
+        return `<body${attrs.replace(/class="([^"]*)"/, 'class="$1 split-roles"')}>`;
+      }
+      return `<body class="split-roles"${attrs}>`;
+    });
+  }
   // Only emitted partial markup can leave a token here. Candidate text was
   // escaped before insertion, and the outer fill never reuses an inserted token.
   checkTemplateTokens(html);

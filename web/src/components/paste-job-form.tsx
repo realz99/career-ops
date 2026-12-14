@@ -1,11 +1,19 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Plus, Upload } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { pasteCaptureRequest, pasteJobLabels, readPasteResult } from "@/lib/paste-job.mjs";
 import { MIN_JD_CHARS } from "@/lib/jd-source.mjs";
 import { JD_UPLOAD_ACCEPT, jdUploadError, requestJdExtract, shortFileName, uploadedTextStatus } from "@/lib/jd-upload.mjs";
+import {
+  PASTE_JOB_DRAFT_KEY,
+  clearDraft,
+  pasteJobDraftFrom,
+  readDraft,
+  sessionStorageOrNull,
+  writeDraft,
+} from "@/lib/paste-draft.mjs";
 
 // Add job → Paste text (#7854): for a posting with no URL worth keeping (an
 // email from a recruiter, a PDF someone forwarded, a closed careers page).
@@ -26,6 +34,7 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
   const [role, setRole] = useState("");
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
   // `field` names what an error is about: the text box (aria-invalid) or the file.
   const [status, setStatus] = useState<{ text: string; error: boolean; link: boolean; field?: "text" | "file" } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +43,29 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
   const id = useId();
   const helpId = `${id}-help`;
   const statusId = `${id}-status`;
+
+  // Restore unsaved pasted text after a browser refresh; the archive is only
+  // written when Add to pipeline or Evaluate succeeds.
+  useEffect(() => {
+    const draft = pasteJobDraftFrom(readDraft(sessionStorageOrNull(), PASTE_JOB_DRAFT_KEY));
+    if (draft) {
+      setText(draft.text);
+      setCompany(draft.company);
+      setRole(draft.role);
+    }
+    setDraftReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    const storage = sessionStorageOrNull();
+    const draft = pasteJobDraftFrom({ text, company, role });
+    if (!draft) {
+      clearDraft(storage, PASTE_JOB_DRAFT_KEY);
+      return;
+    }
+    writeDraft(storage, PASTE_JOB_DRAFT_KEY, draft);
+  }, [draftReady, text, company, role]);
 
   async function readFile(file: File) {
     if (busy || reading) return;

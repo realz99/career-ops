@@ -4,6 +4,8 @@ import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 import { withCodexModel } from "./codex-model.mjs";
 import { withSpendTierModel } from "./spend-tier-model.mjs";
+import { cosWatchdogEnv } from "./cos-watchdog.mjs";
+import { superviseCos } from "./cos-supervisor.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
 // tests/lib/spawn-cli.test.mjs can import it directly under Node. Import it with the
@@ -50,8 +52,11 @@ import { withSpendTierModel } from "./spend-tier-model.mjs";
  * @param {import("node:child_process").SpawnOptionsWithoutStdio} options
  * @param {{cliId: string, capabilities: import("./worker-capabilities.mjs").Capabilities, root?: string}} fencing
  *   `root` is the data root, for a caller whose cwd is somewhere else (AI search runs Codex in a temp folder).
+ * @param {string} [stdinPrompt] A prompt to close stdin with. CoS accepts its prompt on stdin
+ *   (`echo ... | cos -p`), which avoids the kernel's per-argument limit for a large
+ *   evaluation prompt; every other caller leaves this undefined and stdin stays closed.
  */
-export function spawnHeadlessCli(binPath, args, options, fencing) {
+export function spawnHeadlessCli(binPath, args, options, fencing, stdinPrompt) {
   // Fail fast rather than spawn unfenced. Omitting `fencing` used to spread
   // `undefined` into nothing, leaving cliId undefined — which matches no fencer,
   // so the raw argv was spawned with no error at all. The docstring's "it does
@@ -88,11 +93,28 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
   // windowsHide stays in this call. The launch census reads the argument
   // text, and a variable would look like the child can inherit the console.
   // The saved model, or the one for the user's spend_tier (spend-tier-model.mjs); Claude Code only.
-  const spawnOptions = withSpendTierModel(fencing.cliId, options);
-  const child = spawn(launch.command, launch.args, { ...spawnOptions, windowsHide: true, detached });
-  child.stdin?.end();
-  armCliStop(child, { ...spawnOptions, windowsHide: true, detached });
-  return child;
+  // CoS also gets a larger turn-resume budget by default: its wrapper resumes a
+  // dropped ChatGPT turn, and the shipped two attempts are short for a long CV
+  // job. An explicit COS_RESUMES is preserved.
+  const env = fencing.cliId === "cos" ? cosWatchdogEnv(options.env) : options.env;
+  const spawnOptions = withSpendTierModel(fencing.cliId, { ...options, env });
+  const childOptions = { ...spawnOptions, windowsHide: true, detached };
+  const launchChild = () => {
+    const child = spawn(launch.command, launch.args, childOptions);
+    if (typeof stdinPrompt === "string") child.stdin?.end(stdinPrompt);
+    else child.stdin?.end();
+    armCliStop(child, childOptions);
+    return child;
+  };
+  // CoS is the one runtime with an app-level control connection. Supervisor
+  // retries its transient drops here, so every route gets the same behaviour.
+  // superviseCos exposes the same stdout/stderr/pid/kill surface as a spawned
+  // child, but its documented EventEmitter shape makes TypeScript see a union
+  // of incompatible `on` overloads at every route call site. The supervisor is
+  // the child process for this route, so keep the public contract identical.
+  return fencing.cliId === "cos"
+    ? /** @type {import("node:child_process").ChildProcessWithoutNullStreams} */ (superviseCos({ spawnAttempt: launchChild }))
+    : launchChild();
 }
 
 // A CLI can trap SIGTERM and keep writing after Stop. The routes only call

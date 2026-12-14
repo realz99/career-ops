@@ -17,17 +17,27 @@
  * @typedef {"same"|"edited"|"new"} Change
  * @typedef {{id: string, tailored: string, base: string|null, change: Change, similarity: number,
  *            keywords: {tailored: string[], base: string[]}, drivenBy: string[]}} StudioBullet
- * @typedef {{text: string, keywords: string[]}} Restorable
- * @typedef {{id: string, kind: "entry"|"tag"|"text", label: string, ownKeywords: string[],
- *            bullets: StudioBullet[], restorable: Restorable[]}} StudioItem
+ * @typedef {{text: string, keywords: string[], role?: string}} Restorable
+ * @typedef {{key: string, title: string, period: string, bullets: StudioBullet[]}} StudioRoleGroup
+ * @typedef {{id: string, kind: "entry"|"tag"|"text", label: string, role?: string, period?: string,
+ *            ownKeywords: string[], bullets: StudioBullet[], roles?: StudioRoleGroup[], restorable: Restorable[]}} StudioItem
  * @typedef {{id: string, title: string, kind: string, items: StudioItem[]}} StudioSection
  * @typedef {{sourceHash: string, keywords: string[], fixedKeywords: string[], sections: StudioSection[]}} StudioDoc
+ *
+ * A whole role the candidate explicitly inserts into an experience section.
+ * It is not in the tailored HTML, so it is rendered from these fields; `after`
+ * is the source item it follows (empty means the end of the section).
+ * @typedef {{id: string, sectionId: string, after: string, company: string, role: string,
+ *            period: string, location?: string, bullets: string[], keywords: string[]}} AddedRole
  *
  * @typedef {{kind: "tailored"}|{kind: "base"}|{kind: "custom", text: string, keywords: string[]}} BulletUse
  * @typedef {{length: "full"|"one-page", tone: "tailored"|"conservative"}} Preset
  * @typedef {{v: 1, sourceHash: string, preset: Preset, use: Record<string, BulletUse>,
- *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>}} StudioEdits
+ *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>,
+ *            addedRoles: AddedRole[]}} StudioEdits
  */
+
+import { roleIndexOf } from "./html-blocks.mjs";
 
 export const DEFAULT_PRESET = Object.freeze({ length: "full", tone: "tailored" });
 const MATCH_FLOOR = 0.3;
@@ -106,13 +116,49 @@ export function buildStudioDoc({ tree, base, keywords, sourceHash, keywordsIn, i
         const original = base.summary;
         return { id: item.id, kind: item.kind, label: item.label, ownKeywords, bullets: [bullet(b, original, original ? similarity(b.text, original) : 0)], restorable: [] };
       }
-      const entry = item.kind === "entry" && s.kind === "experience" ? base.entries.find((e) => sameCompany(e.company, item.label)) : undefined;
+      const experience = item.kind === "entry" && s.kind === "experience";
+      if (experience && item.roles?.length) {
+        // One block, several titles. Align each role with its own record in
+        // cv.md so wording checks, dropped bullets and evidence stay attached
+        // to the role they belong to rather than pooling every task under the
+        // first title.
+        const pool = base.entries.filter((entry) => sameCompany(entry.company, item.label));
+        const grouped = item.roles.map((group, index) => {
+          // cv.md lists the employer once per role, in the same order as the
+          // block. Pair role N with the Nth same-employer entry; a block built
+          // from a one-entry base still compares against that entry.
+          const entry = pool[index] ?? (pool.length === 1 ? pool[0] : undefined);
+          const originals = entry?.bullets ?? [];
+          const { pairs, scores, unused } = alignBullets(group.bullets.map((b) => b.text), originals);
+          return {
+            key: group.key,
+            title: group.title,
+            period: group.period,
+            bullets: group.bullets.map((b, k) => bullet(b, pairs[k] === null ? null : originals[pairs[k]], scores[k])),
+            restorable: entry ? unused.map((j) => ({ text: originals[j], keywords: keywordsIn(originals[j]), role: group.key })) : [],
+          };
+        });
+        return {
+          id: item.id,
+          kind: item.kind,
+          label: item.label,
+          ...(item.role ? { role: item.role } : {}),
+          ...(item.period ? { period: item.period } : {}),
+          ownKeywords,
+          bullets: grouped.flatMap((group) => group.bullets),
+          roles: grouped.map(({ key, title, period, bullets }) => ({ key, title, period, bullets })),
+          restorable: grouped.flatMap((group) => group.restorable),
+        };
+      }
+      const entry = experience ? base.entries.find((e) => sameCompany(e.company, item.label)) : undefined;
       const originals = entry?.bullets ?? [];
       const { pairs, scores, unused } = alignBullets(item.bullets.map((b) => b.text), originals);
       return {
         id: item.id,
         kind: item.kind,
         label: item.label,
+        ...(item.role ? { role: item.role } : {}),
+        ...(item.period ? { period: item.period } : {}),
         ownKeywords,
         bullets: item.bullets.map((b, k) => bullet(b, pairs[k] === null ? null : originals[pairs[k]], scores[k])),
         restorable: item.bullets.length ? unused.map((j) => ({ text: originals[j], keywords: keywordsIn(originals[j]) })) : [],
@@ -134,9 +180,50 @@ export function restoredId(itemId, index) {
   return `${itemId}r${index}`;
 }
 
+/**
+ * Reattach saved edits to a regenerated CV when their bullet and item ids
+ * still exist. Values whose anchors disappeared are dropped rather than
+ * applied to whatever now occupies the old id. Returns null when nothing can
+ * be recovered safely.
+ *
+ * @param {StudioEdits} edits
+ * @param {StudioDoc} doc
+ * @returns {StudioEdits | null}
+ */
+export function migrateStudioEdits(edits, doc) {
+  const itemIds = new Set(doc.sections.flatMap((section) => section.items.map((item) => item.id)));
+  const bulletIds = new Set(doc.sections.flatMap((section) => section.items.flatMap((item) => item.bullets.map((bullet) => bullet.id))));
+  const items = new Map(doc.sections.flatMap((section) => section.items.map((item) => [item.id, item])));
+  const use = Object.fromEntries(Object.entries(edits.use).filter(([id]) => bulletIds.has(id)));
+  const hidden = edits.hidden.filter((id) => bulletIds.has(id) || itemIds.has(id));
+  const shown = edits.shown.filter((id) => bulletIds.has(id) || itemIds.has(id));
+  // A grouped job orders each role separately, keyed `item~r0`, `item~r1`.
+  const baseItemId = (key) => key.replace(/~r\d+$/, "");
+  const order = Object.fromEntries(Object.entries(edits.order)
+    .map(([key, ids]) => [key, ids.filter((id) => bulletIds.has(id))])
+    .filter(([key, ids]) => {
+      const item = items.get(baseItemId(key));
+      if (!item || !ids.length) return false;
+      const role = roleIndexOf(key);
+      return role === null ? key === item.id : Boolean(item.roles?.[role]);
+    }));
+  const restored = Object.fromEntries(Object.entries(edits.restored)
+    .map(([itemId, indexes]) => [itemId, indexes.filter((index) => Number.isInteger(index) && index >= 0 && index < (items.get(itemId)?.restorable.length ?? 0))])
+    .filter(([itemId, indexes]) => items.has(itemId) && indexes.length));
+  const addedRoles = edits.addedRoles.filter((role) => {
+    const section = doc.sections.find((candidate) => candidate.id === role.sectionId);
+    return section?.kind === "experience" && section.items.some((item) => item.id === (role.after || section.items[0]?.id));
+  });
+  const recovered = { ...edits, sourceHash: doc.sourceHash, use, hidden, shown, order, restored, addedRoles };
+  const hasEdits = edits.preset.length !== "full" || edits.preset.tone !== "tailored"
+    || Object.keys(use).length || hidden.length || shown.length
+    || Object.keys(order).length || Object.keys(restored).length || addedRoles.length;
+  return hasEdits ? recovered : null;
+}
+
 /** @param {string} sourceHash @returns {StudioEdits} */
 export function emptyEdits(sourceHash) {
-  return { v: 1, sourceHash, preset: { ...DEFAULT_PRESET }, use: {}, hidden: [], shown: [], order: {}, restored: {} };
+  return { v: 1, sourceHash, preset: { ...DEFAULT_PRESET }, use: {}, hidden: [], shown: [], order: {}, restored: {}, addedRoles: [] };
 }
 
 /** True when Reset would change nothing. A fresh object here would still count as a new undo step. */
@@ -147,7 +234,8 @@ function isUntouched(edits) {
     && edits.shown.length === 0
     && Object.keys(edits.use).length === 0
     && Object.keys(edits.order).length === 0
-    && Object.keys(edits.restored).length === 0;
+    && Object.keys(edits.restored).length === 0
+    && (edits.addedRoles ?? []).length === 0;
 }
 
 /**
@@ -165,6 +253,32 @@ export function parseEdits(raw, sourceHash) {
   if (r.sourceHash !== sourceHash) return { edits: emptyEdits(sourceHash), stale: true };
   const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
   const record = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const field = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const addedRoles = [];
+  for (const rawRole of Array.isArray(r.addedRoles) ? r.addedRoles.slice(0, 12) : []) {
+    if (!rawRole || typeof rawRole !== "object") continue;
+    const id = field(rawRole.id, 80);
+    const sectionId = field(rawRole.sectionId, 80);
+    const company = field(rawRole.company, 200);
+    const role = field(rawRole.role, 200);
+    if (!id || !sectionId || !company || !role || addedRoles.some((entry) => entry.id === id)) continue;
+    const bullets = strings(rawRole.bullets).map((bullet) => bullet.trim().slice(0, 500)).filter(Boolean).slice(0, 12);
+    // A role without tasks is a header with no evidence; the form and the AI
+    // route both require tasks, so persisted data must too.
+    if (!bullets.length) continue;
+    const location = field(rawRole.location, 200);
+    addedRoles.push({
+      id,
+      sectionId,
+      after: field(rawRole.after, 80),
+      company,
+      role,
+      period: field(rawRole.period, 120),
+      ...(location ? { location } : {}),
+      bullets,
+      keywords: strings(rawRole.keywords).map((keyword) => keyword.trim()).filter(Boolean).slice(0, 40),
+    });
+  }
   const use = Object.fromEntries(
     Object.entries(record(r.use))
       .filter(([, u]) => u && (u.kind === "base" || u.kind === "tailored" || (u.kind === "custom" && typeof u.text === "string")))
@@ -183,6 +297,7 @@ export function parseEdits(raw, sourceHash) {
       shown: strings(r.shown),
       order: Object.fromEntries(Object.entries(record(r.order)).map(([k, v]) => [k, strings(v)])),
       restored: Object.fromEntries(Object.entries(record(r.restored)).map(([k, v]) => [k, Array.isArray(v) ? v.filter(Number.isInteger) : []])),
+      addedRoles,
     },
     stale: false,
   };
@@ -196,6 +311,8 @@ export function parseEdits(raw, sourceHash) {
  *   | {type: "unrestore", item: string, index: number}
  *   | {type: "preset", preset: Partial<Preset>}
  *   | {type: "reset"}
+ *   | {type: "addRole", role: AddedRole}
+ *   | {type: "removeRole", id: string}
  *   | {type: "replace", edits: StudioEdits}} StudioAction
  */
 
@@ -258,6 +375,16 @@ export function studioReducer(edits, action, doc) {
       if (preset.length === edits.preset.length && preset.tone === edits.preset.tone) return edits;
       return { ...edits, preset };
     }
+    case "addRole": {
+      const roles = edits.addedRoles ?? [];
+      if (!action.role || roles.some((role) => role.id === action.role.id)) return edits;
+      return { ...edits, addedRoles: [...roles, action.role] };
+    }
+    case "removeRole": {
+      const roles = edits.addedRoles ?? [];
+      const next = roles.filter((role) => role.id !== action.id);
+      return next.length === roles.length ? edits : { ...edits, addedRoles: next };
+    }
     case "reset":
       return isUntouched(edits) ? edits : emptyEdits(edits.sourceHash);
     case "replace":
@@ -279,8 +406,14 @@ export function presetHidden(doc, preset) {
   for (const s of doc.sections) {
     if (s.kind === "experience") {
       s.items.forEach((item, k) => {
-        const keep = k === 0 ? ONE_PAGE.firstEntryBullets : ONE_PAGE.otherEntryBullets;
-        item.bullets.slice(keep).forEach((b) => out.add(b.id));
+        if (item.roles?.length) {
+          item.roles.forEach((group, index) => {
+            const keep = k === 0 && index === 0 ? ONE_PAGE.firstEntryBullets : ONE_PAGE.otherEntryBullets;
+            group.bullets.slice(keep).forEach((b) => out.add(b.id));
+          });
+          return;
+        }
+        item.bullets.slice(k === 0 ? ONE_PAGE.firstEntryBullets : ONE_PAGE.otherEntryBullets).forEach((b) => out.add(b.id));
       });
     }
     if (s.kind === "projects") s.items.slice(ONE_PAGE.projects).forEach((i) => out.add(i.id));
@@ -318,16 +451,23 @@ export function bulletShown(b, edits) {
  * @param {StudioDoc} doc
  * @param {StudioEdits} edits
  * @returns {{view: import("./html-blocks.mjs").BlockView, added: Record<string, import("./html-blocks.mjs").AddedBullet[]>,
+ *            roles: Record<string, import("./html-blocks.mjs").AddedRole[]>,
  *            coverage: {present: string[], missing: string[], pct: number|null}}}
  */
 export function resolveStudio(doc, edits) {
   const hidden = hiddenSet(doc, edits);
   const text = {};
   const added = {};
+  const roles = {};
   const found = new Set(doc.fixedKeywords);
   for (const s of doc.sections) {
     const visibleItems = s.items.filter((i) => !hidden.has(i.id));
     if (!hidden.has(s.id)) {
+      if (s.kind === "experience") {
+        const sectionRoles = (edits.addedRoles ?? []).filter((role) => role.sectionId === s.id);
+        if (sectionRoles.length) roles[s.id] = sectionRoles;
+        for (const role of sectionRoles) role.keywords.forEach((keyword) => found.add(keyword));
+      }
       for (const item of visibleItems) {
         item.ownKeywords.forEach((k) => found.add(k));
         for (const b of item.bullets) {
@@ -337,7 +477,11 @@ export function resolveStudio(doc, edits) {
         }
         const restored = (edits.restored[item.id] ?? []).filter((i) => item.restorable[i]);
         if (restored.length) {
-          added[item.id] = restored.map((i) => ({ id: restoredId(item.id, i), text: item.restorable[i].text }));
+          added[item.id] = restored.map((i) => ({
+            id: restoredId(item.id, i),
+            text: item.restorable[i].text,
+            ...(item.restorable[i].role ? { role: item.restorable[i].role } : {}),
+          }));
           restored.forEach((i) => item.restorable[i].keywords.forEach((k) => found.add(k)));
         }
       }
@@ -348,6 +492,7 @@ export function resolveStudio(doc, edits) {
   return {
     view: { hidden, order: edits.order, text },
     added,
+    roles,
     coverage: { present, missing, pct: doc.keywords.length ? Math.round((present.length / doc.keywords.length) * 100) : null },
   };
 }
@@ -446,17 +591,22 @@ export function trimStudioEdits(doc, edits, attempt) {
     if (section.kind !== "experience" || view.hidden.has(section.id)) continue;
     section.items.forEach((item, roleIndex) => {
       if (view.hidden.has(item.id)) return;
-      const visible = item.bullets.filter((bullet) => !view.hidden.has(bullet.id));
-      remaining.set(item.id, visible.length);
-      floors.set(item.id, Math.min(MIN_ROLE_BULLETS, visible.length));
-      visible.forEach((bullet, bulletIndex) => {
-        if (edits.use[bullet.id]?.kind === "custom") return;
-        candidates.push({
-          id: bullet.id,
-          item: item.id,
-          roleIndex,
-          bulletIndex,
-          keywords: bulletShown(bullet, edits).keywords.length,
+      // Each title inside a grouped job keeps its own floor, so fitting the CV
+      // never empties one role to save space for the other.
+      const groups = item.roles?.length ? item.roles : [{ key: item.id, bullets: item.bullets }];
+      groups.forEach((group, groupIndex) => {
+        const visible = group.bullets.filter((bullet) => !view.hidden.has(bullet.id));
+        remaining.set(group.key, visible.length);
+        floors.set(group.key, Math.min(MIN_ROLE_BULLETS, visible.length));
+        visible.forEach((bullet, bulletIndex) => {
+          if (edits.use[bullet.id]?.kind === "custom") return;
+          candidates.push({
+            id: bullet.id,
+            item: group.key,
+            roleIndex: roleIndex * 10 + groupIndex,
+            bulletIndex,
+            keywords: bulletShown(bullet, edits).keywords.length,
+          });
         });
       });
     });

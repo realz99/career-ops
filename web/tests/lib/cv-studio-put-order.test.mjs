@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPutOrder, editSaveStatus, inflightEdits, ownsStatus, postWroteEdits, shouldPutAfterPost, shouldSendEdits } from "../../src/lib/cv-studio/put-order.mjs";
+import { readFileSync } from "node:fs";
+import { createPutOrder, editSaveStatus, editsMovedOn, inflightEdits, ownsStatus, postWroteEdits, shouldPutAfterPost, shouldSendEdits } from "../../src/lib/cv-studio/put-order.mjs";
 
 test("an older PUT from the same tab is dropped once a newer one was written", () => {
   const order = createPutOrder();
@@ -92,6 +93,32 @@ test("a lost autosave keeps the restored snapshot unsaved", () => {
   assert.equal(shouldSendEdits("saved", "saved", "newer", false, true), false);
   assert.equal(editSaveStatus("saved", "saved", null, null, true), "Unsaved");
   assert.equal(editSaveStatus("saved", "saved", null, null, false), "Saved");
+});
+
+test("a response's parsed copy of the sent edits is not a newer edit", () => {
+  const sent = {
+    v: 1,
+    sourceHash: "a".repeat(64),
+    preset: { length: "full", tone: "tailored" },
+    use: { "b-1": { kind: "base" } },
+    hidden: ["b-2"],
+    shown: [],
+    order: { "job-1": ["b-1", "b-3"] },
+    restored: { "job-1": [2] },
+    addedRoles: [],
+  };
+  const published = JSON.parse(JSON.stringify(sent));
+  assert.notEqual(published, sent);
+  assert.equal(editsMovedOn(sent, published), false);
+  assert.equal(editsMovedOn(sent, { ...published, hidden: [] }), true);
+  assert.equal(editsMovedOn(sent, { ...published, addedRoles: [{ id: "role-1" }] }), true);
+});
+
+test("the studio reads a save's outcome from the payloads, not the objects", () => {
+  const src = readFileSync(new URL("../../src/components/cv-studio/cv-studio.tsx", import.meta.url), "utf8");
+  assert.match(src, /editsMovedOn\(latestEdits\.current, published\)/);
+  assert.match(src, /!editsMovedOn\(latestEdits\.current, sent\)/);
+  assert.doesNotMatch(src, /latestEdits\.current !== published/);
 });
 
 test("a PUT without a usable tab or number is written", () => {

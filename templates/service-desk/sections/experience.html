@@ -1,0 +1,20 @@
+<!--
+  experience.html — Service Desk section partial for Work Experience.
+
+  Role first, then employer, location and dates, so every job block has the
+  same reading order as the Service Desk reference CV.
+-->
+<!--ENTRY-->
+<div class="job">
+  <div class="job-role">{{ROLE}}</div>
+  <div class="job-company">{{COMPANY}}</div>
+  {{LOCATION_BLOCK}}
+  <div class="job-period">{{PERIOD}}</div>
+  {{CONTEXT_BLOCK}}
+  <ul>
+    {{BULLETS}}
+  </ul>
+</div>
+<!--LOCATION_BLOCK--><div class="job-location">{{LOCATION}}</div><!--/LOCATION_BLOCK-->
+<!--CONTEXT_BLOCK--><div class="job-context">{{CONTEXT}}</div><!--/CONTEXT_BLOCK-->
+<!--/ENTRY-->

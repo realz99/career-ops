@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWorkerFeedback, workerIdentity, workerDetailsLabel, workerBatchSummary } from "../../src/lib/worker-feedback.mjs";
+import { createWorkerFeedback, workerIdentity, workerDetailsLabel, workerBatchSummary, workerStepSummary } from "../../src/lib/worker-feedback.mjs";
+
+test("a pdf fact-check failure is summarised, not dumped raw", () => {
+  const raw = "❌ PDF generation failed: Fact check failed for cv-web-006.html: metric-like claims absent from sources: 12 years; non-metric facts absent from sources: tool=cleaning";
+  assert.equal(workerStepSummary("pdf", raw), "Tailoring stopped at the fact check. Open the run for details.");
+  assert.equal(workerStepSummary("evaluate", raw), null);
+  assert.equal(workerStepSummary("pdf", "Reading your CV & profile"), null);
+  assert.equal(workerStepSummary("pdf", undefined), null);
+});
 
 const job = (id, status = "done", title = "Evaluate · FixtureCo", subtitle = "Engineer") => ({ id, title, subtitle, status });
 function fixture() {

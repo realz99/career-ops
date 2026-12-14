@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { materializeTailoredCv, restoreNewestFirst, withSharedPdfPath } from "../../src/lib/cv-from-json.mjs";
+import { materializeTailoredCv, mergeDuplicateExperience, restoreNewestFirst, withSharedPdfPath } from "../../src/lib/cv-from-json.mjs";
 
 const CORE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -75,6 +75,32 @@ test("restoreNewestFirst puts a later-starting role back above an earlier one", 
   ], parseExperienceStart);
   assert.equal(sameYear.reordered, false);
   assert.equal(sameYear.experience[0].company, "Initech");
+});
+
+test("mergeDuplicateExperience keeps one entry per real job and every distinct bullet", () => {
+  const { experience, merged } = mergeDuplicateExperience([
+    { company: "Rhics IT Management Consultancy", role: "Senior Business Analyst", dates: "March 2020 - Present", bullets: ["Ran discovery", "Mapped workflows"] },
+    { company: "Rhics  IT Management Consultancy", role: "senior business analyst", dates: "March 2020 - Present", bullets: ["Mapped workflows", "Reported service performance"] },
+    { company: "Rhics IT Management Consultancy", role: "Senior Business Analyst", dates: "March 2020 - Present", bullets: ["Ran discovery", "Built the benefits case"] },
+    { company: "Capgemini", role: "Business Analyst", dates: "January 2017 - January 2020", bullets: ["Wrote user stories"] },
+  ]);
+
+  assert.equal(experience.length, 2);
+  assert.deepEqual(experience[0].bullets, ["Ran discovery", "Mapped workflows", "Reported service performance", "Built the benefits case"]);
+  assert.equal(experience[1].company, "Capgemini");
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].company, "Rhics IT Management Consultancy");
+  assert.equal(merged[0].added, 2);
+});
+
+test("mergeDuplicateExperience leaves same-company roles with different dates or titles alone", () => {
+  const { experience, merged } = mergeDuplicateExperience([
+    { company: "Acme", role: "Analyst", dates: "2020 - 2022", bullets: ["A"] },
+    { company: "Acme", role: "Analyst", dates: "2022 - 2024", bullets: ["B"] },
+    { company: "Acme", role: "Senior Analyst", dates: "2022 - 2024", bullets: ["C"] },
+  ]);
+  assert.equal(experience.length, 3);
+  assert.equal(merged.length, 0);
 });
 
 test("a JSON envelope builds HTML and warns on a drifted title without an ATS sibling", async () => {

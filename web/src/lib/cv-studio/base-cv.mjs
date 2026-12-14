@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 /**
  * The parts of cv.md the Studio compares a tailored CV against: the summary
  * paragraph and each experience entry's bullets.
@@ -10,6 +13,48 @@
  * @typedef {{summary: string|null, entries: BaseEntry[]}} BaseCv
  * @typedef {typeof import("../../../../lib/cv-markdown.mjs")} CvMarkdown
  */
+
+/**
+ * The markdown base a report's Studio diff aligns to. A report may use a
+ * different documented CV history from the campaign cv.md (a project-support
+ * application can use the BA/PMO history); `<reportNum>-base.md` beside the
+ * Studio state names that base. Falls back to cv.md when the report has none.
+ *
+ * @param {string} root - career-ops workspace root
+ * @param {string} reportNum - zero-padded report number, e.g. "013"
+ * @param {(file: string) => boolean} [exists]
+ * @returns {string}
+ */
+export function reportBasePath(root, reportNum, exists = fs.existsSync) {
+  return reportBaseDocument(root, reportNum, exists) ?? path.join(root, "cv.md");
+}
+
+/**
+ * The report's own base history, or null when it uses the cv.md fallback.
+ * A caller that passes this as an extra fact-gate source must omit the
+ * fallback, because the gate already reads cv.md; naming it twice would read
+ * one document as two independent pieces of evidence.
+ *
+ * @param {string} root - career-ops workspace root
+ * @param {string} reportNum - zero-padded report number, e.g. "013"
+ * @param {(file: string) => boolean} [exists]
+ * @returns {string | null}
+ */
+export function reportBaseDocument(root, reportNum, exists = fs.existsSync) {
+  const id = String(reportNum ?? "");
+  if (!/^\d+$/.test(id)) return null;
+  const dir = path.join(root, ".career-ops-web", "cv-studio");
+  // The caller may hold the tracker row ("42") or the zero-padded report
+  // number ("042"). A base file written under either name belongs to the same
+  // report, so try the exact id, the unpadded form and the padded form.
+  const unpadded = id.replace(/^0+(?=\d)/, "");
+  const names = [...new Set([`${id}-base.md`, `${unpadded}-base.md`, `${unpadded.padStart(3, "0")}-base.md`])];
+  for (const name of names) {
+    const candidate = path.join(dir, name);
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
 
 const SUMMARY_HEADING = /^(professional\s+)?(summary|profile|about( me)?)$/i;
 const BULLET = /^\s*[-*+]\s+(.*)$/;

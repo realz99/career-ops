@@ -251,6 +251,12 @@
     margin-bottom: 6px;
   }
 
+  /* A promotion at the same employer: keep the second role under one company
+     heading rather than printing the employer again. */
+  .job > .job-role ~ .job-role {
+    margin-top: 10px;
+  }
+
   .job-location {
     font-size: 10px;
     color: #888;

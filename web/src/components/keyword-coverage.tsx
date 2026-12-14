@@ -27,6 +27,7 @@ const REASON_COPY: Record<string, string> = {
   "no-keywords": "This report has no “Keywords extracted” block, so there is nothing to compare the CV against.",
   "no-script": "keyword-match.mjs isn’t in this career-ops checkout.",
   "no-report": "The report file couldn’t be found.",
+  "no-cv": "No tailored CV is recorded for this report, so there is nothing to score.",
   failed: "The keyword check didn’t complete.",
   unparseable: "The keyword check returned something unreadable.",
   unavailable: "The keyword check isn’t available.",

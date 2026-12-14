@@ -71,6 +71,20 @@ test('a clean English document is untouched — no new noise', () => {
   }
 });
 
+test('ordinals and product names are not unread counts', () => {
+  // A service-desk CV is full of "2nd line" and "Microsoft 365". Neither is a
+  // count, and treating them as unread counts made the gate warn that it had
+  // checked nothing in a perfectly ordinary document.
+  assert.equal(
+    diagnoseCoverage('2nd line technical support for NHS users. Microsoft 365 and CRM case records.'),
+    null,
+  );
+  assert.equal(
+    diagnoseCoverage('Manage the 2nd line queue across NHS accounts. Microsoft 365, mailbox and CRM records.'),
+    null,
+  );
+});
+
 test('a year is not a count', () => {
   // Every CV carries several, and "Led the 2024 migration" is the shape of a
   // count and none of the meaning. Without the year filter this fires on

@@ -11,6 +11,14 @@ import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { JobProgress } from "@/components/jobs/job-progress";
 import { PasteJobForm } from "@/components/paste-job-form";
 import { ADD_JOB_TABS, tabForKey } from "@/lib/paste-job.mjs";
+import {
+  QUICK_EVALUATE_DRAFT_KEY,
+  clearDraft,
+  quickEvaluateDraftFrom,
+  readDraft,
+  sessionStorageOrNull,
+  writeDraft,
+} from "@/lib/paste-draft.mjs";
 
 const URL_HINT = "Paste a full job-posting URL (https://…).";
 
@@ -43,6 +51,7 @@ export function QuickEvaluate() {
   const [saving, setSaving] = useState(false);
   const { sections, setSections } = useEvaluationOptions();
   const [tab, setTab] = useState<AddJobTab>("link");
+  const [draftReady, setDraftReady] = useState(false);
   const tabRefs = useRef<Record<AddJobTab, HTMLButtonElement | null>>({ link: null, paste: null });
   const tabsId = useId();
   const activeJob = jobs.find((job) => job.id === jobId);
@@ -86,6 +95,32 @@ export function QuickEvaluate() {
     requestDraft();
     return cleanup;
   }, []);
+
+  // Restore an unsaved paste after a browser refresh. sessionStorage is
+  // per-tab and transient: it is input, not a second copy of the saved advert.
+  useEffect(() => {
+    const draft = quickEvaluateDraftFrom(readDraft(sessionStorageOrNull(), QUICK_EVALUATE_DRAFT_KEY));
+    if (draft) {
+      setUrl(draft.url);
+      setDescription(draft.description);
+      setCaptureTitle(draft.captureTitle);
+      setTab(draft.tab);
+    }
+    setDraftReady(true);
+  }, []);
+
+  // Keep the draft current on every edit and tab switch. Once the form clears
+  // after a successful capture or evaluation, the empty draft is removed too.
+  useEffect(() => {
+    if (!draftReady) return;
+    const storage = sessionStorageOrNull();
+    const draft = quickEvaluateDraftFrom({ url, description, captureTitle, tab });
+    if (!draft) {
+      clearDraft(storage, QUICK_EVALUATE_DRAFT_KEY);
+      return;
+    }
+    writeDraft(storage, QUICK_EVALUATE_DRAFT_KEY, draft);
+  }, [draftReady, url, description, captureTitle, tab]);
 
   useEffect(() => {
     if (status !== "done") return;
@@ -145,6 +180,7 @@ export function QuickEvaluate() {
       setUrl("");
       setDescription("");
       setCaptureTitle(null);
+      setJobId(null);
       say(`Added to pipeline — not evaluated${data.hasText ? ", job description saved" : ""}.`, true);
     } catch {
       say("Could not reach career-ops to add it to the pipeline.");

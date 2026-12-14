@@ -8,10 +8,13 @@ import { withoutReadbackIssues } from "@/lib/apply/prefilled-banner.mjs";
 import { readFillResult, screenForFill } from "@/lib/apply/fill-stream.mjs";
 import { issuesAfterAgent, issuesAfterFill } from "@/lib/apply/handoff-gate.mjs";
 import { sessionFollowUp } from "@/lib/apply/session-result.mjs";
+import { answersFromSnapshot, mergePrefillAnswers, snapshotFromForm } from "@/lib/apply/apply-form-snapshot.mjs";
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
 type Meta = { needsConfirmation?: boolean; reason?: string };
+type StoredAnswers = { freeText?: unknown[]; selections?: unknown[]; fieldValues?: unknown[] };
 type Status = "idle" | "opening" | "driving" | "prefilling" | "ready" | "filling" | "done" | "error";
+type SaveState = "idle" | "pending" | "saving" | "saved" | "error";
 
 type ApplyCtx = {
   status: Status;
@@ -31,6 +34,8 @@ type ApplyCtx = {
   issues: ApplyIssue[];
   driveSteps: DriveStep[];
   error: string;
+  /** Whether the apply-form answers are saved to the job's report right now. */
+  saveState: SaveState;
   /** Set when the posting is Workday, iCIMS, or UKG. Drive and prefill do not run. */
   blockedAts: { message: string; postingUrl: string; checklistHref: string } | null;
   /** True when a tailored CV file was resolved for this application. */
@@ -96,6 +101,26 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   // Ids the person changed after the draft. The server cannot tell a typed
   // value from a planner guess unless this list says so.
   const editedRef = useRef<Set<string>>(new Set());
+  // What this job's report already holds, loaded before autosave starts so an
+  // empty form cannot overwrite saved answers before restore has run.
+  const savedSnapshotRef = useRef<StoredAnswers | null>(null);
+  const [savedReady, setSavedReady] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const saveTimer = useRef<number | null>(null);
+  // Set only by setAnswer: distinguishes an untouched form (do not wipe) from
+  // a cleared one (write the removal).
+  const dirtyRef = useRef<Set<string>>(new Set());
+  // Serializes saves: the server writes the whole section, so a slow older
+  // request landing after a newer one would overwrite it with older answers.
+  const savingRef = useRef(false);
+  const queuedSaveRef = useRef(false);
+  const queuedKeepaliveRef = useRef(false);
+  const saveAnswersRef = useRef<((keepalive?: boolean) => void) | null>(null);
+  // Bumped on every user edit; a response from an older revision reports
+  // "pending" instead of claiming the newest keystroke is saved.
+  const answersRevision = useRef(0);
+  // Orders responses when a save was somehow superseded.
+  const saveSeq = useRef(0);
   // Bumped every time a session is abandoned or replaced. Leaving the page is
   // reachable while a request or stream is still in flight, and none of them can
   // be recalled, so each one carries the generation it started in and drops its
@@ -125,6 +150,85 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setStatus("error");
     pendingPrefill.current = false;
   }, []);
+
+  // The form's ids are regenerated per extraction; saved answers are matched by
+  // their question label. A field the person already edited wins over the saved
+  // value, so a slow restore cannot undo a keystroke.
+  const restoreSaved = useCallback((fs: ApplyField[]) => {
+    const restored = answersFromSnapshot(fs, savedSnapshotRef.current);
+    if (Object.keys(restored).length === 0) return;
+    setAnswers((prev) => {
+      const next = { ...prev };
+      for (const [id, value] of Object.entries(restored)) {
+        if (!editedRef.current.has(id)) next[id] = value;
+      }
+      return next;
+    });
+  }, []);
+
+  // Save what is on screen to the job's report. Debounced by the effect below;
+  // keepalive is used on the way out, when the page is already navigating.
+  const saveAnswers = useCallback((keepalive = false) => {
+    const report = nRef.current;
+    const fs = fieldsRef.current;
+    const gen = generation.current;
+    if (!report || fs.length === 0) return;
+    const snapshot = snapshotFromForm(fs, answersRef.current);
+    const dirty = dirtyRef.current.size > 0;
+    // An untouched form must not clear a report. A form the person actually
+    // edited can legitimately become all-blank, and that removal is saved.
+    if (snapshot.count === 0 && !dirty) return;
+
+    // One write at a time. The next call reads the latest answers when the
+    // current write finishes, so an older body cannot land last.
+    if (savingRef.current) {
+      queuedSaveRef.current = true;
+      queuedKeepaliveRef.current = queuedKeepaliveRef.current || keepalive;
+      setSaveState("pending");
+      return;
+    }
+
+    const seq = ++saveSeq.current;
+    const revision = answersRevision.current;
+    savingRef.current = true;
+    setSaveState("saving");
+    void fetch("/api/answers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ n: report, apply: { ...snapshot, clear: dirty } }),
+      ...(keepalive ? { keepalive: true } : {}),
+    })
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.ok) throw new Error(j?.error || "save failed");
+        return j;
+      })
+      .then((j) => {
+        // A response from the job the user already left must not become the
+        // saved snapshot of the job they opened next.
+        if (generation.current !== gen || nRef.current !== report || seq !== saveSeq.current) return;
+        if (j.snapshot) savedSnapshotRef.current = j.snapshot;
+        // An edit that landed while this request was in flight is not in the
+        // body that just succeeded; say pending, not saved.
+        setSaveState(answersRevision.current === revision ? "saved" : "pending");
+      })
+      .catch(() => {
+        if (generation.current !== gen || nRef.current !== report || seq !== saveSeq.current) return;
+        setSaveState("error");
+      })
+      .finally(() => {
+        // open()/reset() already cleared the flag for their new generation;
+        // an old request must not disturb the new job's writes.
+        if (generation.current !== gen) return;
+        savingRef.current = false;
+        const queued = queuedSaveRef.current;
+        const queuedKeepalive = queuedKeepaliveRef.current;
+        queuedSaveRef.current = false;
+        queuedKeepaliveRef.current = false;
+        if (queued) saveAnswersRef.current?.(queuedKeepalive);
+      });
+  }, []);
+  saveAnswersRef.current = saveAnswers;
 
   // Stream the agentic drive (the AI reaching the form live) and finalize the
   // session when it succeeds → fields ready → auto-prefill fires.
@@ -168,7 +272,9 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
             }
           } else if (ev.t === "done") {
             finished = true;
-            setFields(ev.fields ?? []);
+            const nextFields = ev.fields ?? [];
+            setFields(nextFields);
+            restoreSaved(nextFields);
             if (ev.title) setTitle(ev.title);
             setIssues(ev.issues ?? []);
             setStatus("ready"); // → the ready-effect auto-prefills if pending
@@ -189,10 +295,19 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       setError(`The agent couldn't reach the form: ${e instanceof Error ? e.message : "stream error"}.`);
       setStatus("error");
     }
-  }, []);
+  }, [restoreSaved]);
 
   const open = useCallback(async (u: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => {
+    // A previous form may still hold unsaved keystrokes; flush them before the
+    // refs are reset for this session.
+    saveAnswers(true);
     const gen = ++generation.current;
+    // The old generation's write may still be in flight; its finally block is
+    // ignored, so give the new job a clean serialization state.
+    savingRef.current = false;
+    queuedSaveRef.current = false;
+    queuedKeepaliveRef.current = false;
+    answersRevision.current = 0;
     dropFill();
     // Opening a second form abandons the first one's browser exactly the way
     // leaving the page does, so it is released here too.
@@ -201,8 +316,18 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setStatus("opening");
     setError("");
     setFields([]);
+    fieldsRef.current = [];
     setAnswers({});
+    answersRef.current = {};
     editedRef.current = new Set();
+    dirtyRef.current = new Set();
+    savedSnapshotRef.current = null;
+    setSavedReady(false);
+    setSaveState("idle");
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
     setMeta({});
     setSteps([]);
     setShots([]);
@@ -217,6 +342,31 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     nRef.current = opts?.n ?? "";
     setFrom(opts?.from ?? "");
     pendingPrefill.current = false;
+    // Load this job's saved answers before autosave is allowed to run. The
+    // request is independent of the session open, so a slow employer form does
+    // not delay it; restore is re-applied when the fields arrive.
+    if (opts?.n) {
+      void fetch(`/api/answers?n=${encodeURIComponent(opts.n)}&full=1`)
+        .then((r) => r.json())
+        .then((j) => {
+          if (generation.current !== gen) return;
+          if (j && !j.error) {
+            savedSnapshotRef.current = {
+              freeText: Array.isArray(j.freeText) ? j.freeText : [],
+              selections: Array.isArray(j.selections) ? j.selections : [],
+              fieldValues: Array.isArray(j.fieldValues) ? j.fieldValues : [],
+            };
+          }
+          setSavedReady(true);
+          restoreSaved(fieldsRef.current);
+        })
+        .catch(() => {
+          if (generation.current !== gen) return;
+          setSavedReady(true);
+        });
+    } else {
+      setSavedReady(true);
+    }
     try {
       const r = await fetch("/api/apply/session", {
         method: "POST",
@@ -254,6 +404,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setFields(d.fields);
+      restoreSaved(d.fields);
       setIssues(d.issues ?? []);
       setStatus("ready");
     } catch {
@@ -261,7 +412,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       setError("Could not open the form.");
       setStatus("error");
     }
-  }, []);
+  }, [restoreSaved, saveAnswers]);
 
   const prefill = useCallback(async () => {
     if (!sessionId.current) return;
@@ -280,8 +431,14 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
         a[id] = v?.value ?? "";
         m[id] = { needsConfirmation: !!v?.needs_confirmation, ...(typeof v?.reason === "string" ? { reason: v.reason } : {}) };
       }
-      setAnswers(a);
-      editedRef.current = new Set();
+      // A saved answer is the candidate's own record of this job; it outranks a
+      // freshly generated draft for the same field. A field the candidate typed
+      // into while the pre-fill ran keeps the keystroke and is never cleared.
+      const saved = answersFromSnapshot(fieldsRef.current, savedSnapshotRef.current);
+      const merged = mergePrefillAnswers({ current: answersRef.current, incoming: a, saved, edited: editedRef.current });
+      answersRevision.current += 1;
+      setAnswers(merged);
+      if (Object.values(merged).some((v) => String(v).trim() !== "")) setSaveState("pending");
       setMeta(m);
     };
     try {
@@ -347,6 +504,33 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     }
   }, [status, prefill]);
 
+  // Autosave after a quiet moment. Waiting for savedReady is what stops an
+  // empty form from writing over the answers it is still loading. Prefilling is
+  // NOT excluded: a keystroke made during a long draft must still be saved.
+  useEffect(() => {
+    if (!n || fields.length === 0 || !savedReady) return;
+    if (status === "opening" || status === "driving") return;
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      saveAnswers();
+    }, 1200);
+    return () => {
+      if (saveTimer.current) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    };
+  }, [answers, fields, n, status, savedReady, saveAnswers]);
+
+  // The pagehide flush is the last chance to send a keystroke typed less than a
+  // debounce ago; keepalive lets the request outlive the navigation.
+  useEffect(() => {
+    const flush = () => saveAnswers(true);
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [saveAnswers]);
+
   const setAnswer = useCallback((idOrLabel: string, value: string) => {
     const fs = fieldsRef.current;
     const key = idOrLabel.toLowerCase();
@@ -356,7 +540,10 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       fs.find((x) => key.includes(x.label.toLowerCase()) && x.label.length > 2);
     if (f) {
       editedRef.current.add(f.id);
+      dirtyRef.current.add(f.id);
+      answersRevision.current += 1;
       setAnswers((prev) => ({ ...prev, [f.id]: value }));
+      setSaveState("pending");
     }
   }, []);
 
@@ -458,9 +645,16 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   agentFillRef.current = agentFill;
 
   const reset = useCallback(() => {
+    // Reset is also how the page leaves; flush the report write before the refs
+    // that identify it are cleared.
+    saveAnswers(true);
     // Invalidate anything still in flight before clearing state, so a response
     // that lands after this can't repopulate the page the user just left.
     generation.current += 1;
+    savingRef.current = false;
+    queuedSaveRef.current = false;
+    queuedKeepaliveRef.current = false;
+    answersRevision.current = 0;
     dropFill();
     if (sessionId.current) closeSession(sessionId.current);
     sessionId.current = null;
@@ -474,8 +668,18 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setN("");
     setFrom("");
     setFields([]);
+    fieldsRef.current = [];
     setAnswers({});
+    answersRef.current = {};
     editedRef.current = new Set();
+    dirtyRef.current = new Set();
+    savedSnapshotRef.current = null;
+    setSavedReady(false);
+    setSaveState("idle");
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
     setMeta({});
     setSteps([]);
     setShots([]);
@@ -485,11 +689,11 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setBlockedAts(null);
     setCvAttached(false);
     setError("");
-  }, []);
+  }, [saveAnswers]);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, saveState, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, saveState, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

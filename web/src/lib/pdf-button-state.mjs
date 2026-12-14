@@ -28,6 +28,22 @@ export function pdfButtonState(job, onDisk) {
 }
 
 /**
+ * What the inline note says about a failed job. A ready CV must never repeat the
+ * raw PDF/fact-check stderr under "View tailored CV": the usable file is there,
+ * and that old internal text was the screenshot's false "CV not generated"
+ * blocker. Without a CV the concrete reason is still the most useful message.
+ *
+ * @param {PdfFailure} failure
+ * @param {boolean} cvReady
+ * @returns {string}
+ */
+export function pdfFailureMessage(failure, cvReady) {
+  if (!failure) return "";
+  if (cvReady) return "The last rebuild did not finish. Your existing tailored CV is still available.";
+  return `CV not generated. ${failure.reason}`;
+}
+
+/**
  * @param {(PdfJob & { result?: { score?: number | null, summary?: string } }) | undefined} job
  * @returns {PdfButtonState}
  */

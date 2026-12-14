@@ -82,6 +82,23 @@ export function shouldPutAfterPost(wrote, sent, current) {
 }
 
 /**
+ * Whether the edits on screen moved on from the payload a save published.
+ *
+ * Compare the payloads, never the objects: the response's `edits` are parsed
+ * from JSON, so they are a new object even when they hold exactly what was
+ * sent. A reference check therefore called every successful Save for apply
+ * "outdated" — the notice told the candidate to save again after each save,
+ * forever, and the Maximise flow read that as a failed rebuild and rolled the
+ * generated changes back although the PDF had been written.
+ *
+ * @param {unknown} current - edits on screen now
+ * @param {unknown} published - edits the save wrote
+ */
+export function editsMovedOn(current, published) {
+  return JSON.stringify(current) !== JSON.stringify(published);
+}
+
+/**
  * @param {string} saved
  * @param {string} current
  * @param {string | null} saving

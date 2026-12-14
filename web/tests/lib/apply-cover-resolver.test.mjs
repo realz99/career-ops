@@ -208,6 +208,28 @@ test('resolveTailoredCover: newest match wins when a company has several covers 
   );
 });
 
+test('resolveTailoredCover: a company with several reports\' covers refuses rather than returning the newest (one role, one cover)', async () => {
+  await withFixture(
+    [
+      ['012-acme-cover-jane-2026-01-01.pdf', -60000],
+      ['040-acme-cover-jane-2026-01-02.pdf', 0],
+    ],
+    async () => {
+      assert.equal(await resolveTailoredCover('Acme'), null);
+    }
+  );
+});
+
+test('resolveTailoredCover: a company that is not the row\'s employer resolves nothing', async () => {
+  await withFixture(
+    [['acme-vp-marketing-cover.pdf']],
+    async () => {
+      assert.equal(await resolveTailoredCover('Globex', '12'), null);
+    },
+    [{ n: '12', company: 'Acme', role: 'VP Marketing' }]
+  );
+});
+
 // --- which application a cover belongs to (#2599's rule, applied to covers) --
 
 test('resolveTailoredCover: with an application number, a second application at the SAME company gets ITS OWN cover, not the company\'s newest', async () => {

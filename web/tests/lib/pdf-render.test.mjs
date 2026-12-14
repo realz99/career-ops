@@ -12,6 +12,7 @@ import { EventEmitter } from "node:events";
 import { StringDecoder } from "node:string_decoder";
 import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, utimesSync, chmodSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { atsPdfPath, styledCvNames } from "../../src/lib/apply/ats-pdf.mjs";
 import {
@@ -108,6 +109,34 @@ test("spawnGeneratePdf: clean exit -> ok:true, invokes generate-pdf.mjs with --a
   // No console to inherit: a stale one kills the child on Windows (#3809)
   assert.equal(calls[0].opts.windowsHide, true);
   assert.equal(calls[0].opts.env.CAREER_OPS_PDF_SHARED, "1");
+});
+
+test("spawnGeneratePdf: documented-role evidence is passed through as --source", async () => {
+  // Given the pdf flow retrieved documented roles for this vacancy
+  const calls = [];
+  const spawnFn = (execPath, args, opts) => { calls.push({ execPath, args, opts }); return fakeChild({ exitCode: 0 }); };
+
+  // When rendering with that briefing as an extra fact-gate source
+  await spawnGeneratePdf({
+    spawnFn,
+    execPath: "node",
+    coreRoot: "/root",
+    html: "/root/x.html",
+    finalPdf: "/root/output/x.pdf",
+    format: "letter",
+    reportNum: "011",
+    sources: ["/root/.career-ops-web/role-briefing/011.md"],
+  });
+
+  // Then generate-pdf.mjs receives the same file the prompt and the gate used
+  assert.deepEqual(calls[0].args.slice(1), [
+    "/root/x.html",
+    "/root/output/x.pdf",
+    "--format=letter",
+    "--report=011",
+    "--allow-reorder",
+    "--source=/root/.career-ops-web/role-briefing/011.md",
+  ]);
 });
 
 test("spawnGeneratePdf: non-zero exit -> ok:false, stderr surfaced", async () => {
@@ -357,6 +386,49 @@ test("renderAndMarkPdf: happy path -> rendered with no warnings, scratch cleaned
     assert.ok(renderCall.args.includes("--format=a4"), `expected --format=a4, got ${renderCall.args.join(" ")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("renderAndMarkPdf: a confirmed fact-gate block records evidence and retries once", async () => {
+  const dir = makeScratchDir();
+  const pdfPaths = makePdfPaths(dir, "006");
+  writeFileSync(pdfPaths.html, "<html><body><p>12 years of experience in regulated change.</p></body></html>");
+  const dataRoot = mkdtempSync(join(tmpdir(), "co-pdfrender-data-"));
+  mkdirSync(join(dataRoot, ".career-ops-web", "cv-studio"), { recursive: true });
+  writeFileSync(join(dataRoot, "cv.md"), "## Experience\n\n- Managed regulated change programmes.\n");
+  writeFileSync(join(dataRoot, "article-digest.md"), "# Career evidence digest\n");
+  mkdirSync(join(dataRoot, "config"), { recursive: true });
+  writeFileSync(join(dataRoot, "config", "cv-facts.json"), JSON.stringify({ allow_metrics: [], allow_facts: [], allow_swaps: [], forbidden_phrases: [], warn_phrases: [] }));
+  writeFileSync(join(dataRoot, ".career-ops-web", "cv-studio", "006.confirmed.json"), JSON.stringify({ v: 1, reportNum: "006", claims: ["12 years"] }));
+  let generateCalls = 0;
+  const spawnFn = (execPath, args) => {
+    const script = String(args[0]);
+    if (script.endsWith("generate-pdf.mjs")) {
+      generateCalls += 1;
+      return fakeChild(generateCalls === 1
+        ? { exitCode: 1, stderr: "❌ PDF generation failed: Fact check failed for cv-web-006.html: metric-like claims absent from sources: 12 years" }
+        : { exitCode: 0, writes: pdfPaths.finalPdf });
+    }
+    if (script.endsWith("mark-pdf-ready.mjs")) return fakeChild({ exitCode: 0, stdout: JSON.stringify({ changed: true }) });
+    throw new Error(script);
+  };
+  try {
+    const result = await renderAndMarkPdf({
+      spawnFn,
+      execPath: "node",
+      coreRoot: fileURLToPath(new URL("../../..", import.meta.url)),
+      dataRoot,
+      pdfPaths,
+      format: "a4",
+      reportNum: "006",
+    });
+    assert.equal(result.kind, "rendered");
+    assert.equal(generateCalls, 2);
+    assert.match(readFileSync(join(dataRoot, "article-digest.md"), "utf8"), /12 years/);
+    assert.ok(result.warnings.some((warning) => warning.includes("candidate-confirmed evidence")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });
 

@@ -294,3 +294,53 @@ test("Choose file: keyboard opens the picker, the text lands in the box for revi
 
   assert.deepEqual(errors, []);
 });
+
+test("Add job drafts survive a page reload", { skip: liveServerSkip("PASTE_JOB_TEST_URL"), timeout: 120_000 }, async (t) => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" }));
+    localStorage.setItem("career-ops:first-score-seen", "1");
+  });
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+
+  await page.goto(url);
+  const urlInput = page.getByPlaceholder("Paste a job URL to evaluate…");
+  const linkPanel = page.getByRole("tabpanel", { name: "Link" });
+  const linkText = linkPanel.getByRole("textbox", { name: /Job description/ });
+  const draftUrl = "https://example.com/fixture-refresh-draft";
+  const draftText = `Fixture refreshed description ${"kept across reload ".repeat(8).trim()}`;
+  await urlInput.fill(draftUrl);
+  await linkText.fill(draftText);
+  await page.waitForFunction((expected) => sessionStorage.getItem("career-ops:quick-evaluate-draft")?.includes(expected), draftUrl);
+
+  await page.reload();
+  await page.waitForFunction((expected) => document.querySelector('input[aria-label="Job posting URL"]')?.value === expected, draftUrl);
+  assert.equal(await urlInput.inputValue(), draftUrl);
+  assert.equal(await linkText.inputValue(), draftText);
+
+  await page.getByRole("tab", { name: "Paste text", exact: true }).click();
+  const pastePanel = page.getByRole("tabpanel", { name: "Paste text" });
+  const pasteText = pastePanel.getByRole("textbox", { name: "Job description", exact: true });
+  const company = pastePanel.getByRole("textbox", { name: /Company/ });
+  const role = pastePanel.getByRole("textbox", { name: /Role/ });
+  await pasteText.fill(draftText);
+  await company.fill("Fixture Refresh Co");
+  await role.fill("Refresh Tester");
+  await page.waitForFunction(() => sessionStorage.getItem("career-ops:paste-job-draft")?.includes("Fixture Refresh Co"));
+
+  await page.reload();
+  await page.waitForFunction((expected) => {
+    const tab = document.querySelector('[role="tab"][aria-selected="true"]');
+    const panel = tab ? document.getElementById(tab.getAttribute("aria-controls") ?? "") : null;
+    return tab?.textContent?.trim() === "Paste text" && panel?.querySelector("textarea")?.value === expected;
+  }, draftText);
+  assert.equal(await pasteText.inputValue(), draftText);
+  assert.equal(await company.inputValue(), "Fixture Refresh Co");
+  assert.equal(await role.inputValue(), "Refresh Tester");
+  assert.deepEqual(errors, []);
+});

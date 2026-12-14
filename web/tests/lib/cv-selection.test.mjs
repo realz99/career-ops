@@ -216,3 +216,22 @@ test("readyReportNumbers keeps a requested report only when its path passes cont
   assert.deepEqual([...readyReportNumbers(entries, new Set(), isContained)], []);
   assert.deepEqual(checked, []);
 });
+
+test("reportNumberFromCell reads the number a cell LINKS, not the label beside it", () => {
+  // Row 4 links report 005 while its label says [005]; the drift case is a row
+  // whose label was never updated. Everything downstream — View, download,
+  // attach, the PDF badge — keys on this number.
+  assert.equal(reportNumberFromCell("[5](../reports/006-globex.md)"), 6);
+  assert.equal(reportNumberFromCell("[005](../reports/005-ofgem-2026-11-29.md)"), 5);
+  assert.equal(reportNumberFromCell("[12](../reports/role-notes.md)"), null);
+});
+
+test("an external link target never resolves to another role's report (#6667)", () => {
+  // The core ignores external URLs even when their path contains reports/NNN;
+  // the web must agree, or a row could serve a CV for a report it never named.
+  assert.equal(reportNumberFromCell("[006](https://blog.example/005-post.md)"), null);
+  assert.equal(reportNumberFromCell("[006](//cdn.example/005-post.md)"), null);
+  assert.equal(reportNumberFromCell("[006](mailto:someone@example.com)"), null);
+  assert.equal(reportNumberFromCell("[006](javascript:alert(1))"), null);
+});
+

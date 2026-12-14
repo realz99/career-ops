@@ -56,8 +56,10 @@ export function createPostingKeeper(run) {
         kept = "text";
         const file = saved.capture.split(/[\\/]/).pop() ?? "";
         note = url ? textNote(file) : pastedNote(file);
+        return saved.capture;
       } else {
         note = SAVE_FAILED_NOTE;
+        return null;
       }
     },
 

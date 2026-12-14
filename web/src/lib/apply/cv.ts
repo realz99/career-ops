@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { careerOpsRoot, findApplication, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
-import { matchesCompanyKeys, matchesTailoredCv, sortNewestFirst } from "./cv-match.mjs";
+import { reportNumberFromCell } from "./cv-selection.mjs";
+import { distinctReportTokens, matchesCompanyKeys, matchesTailoredCv, reportToken, sortNewestFirst } from "./cv-match.mjs";
 import { styledCvNames } from "./ats-pdf.mjs";
 import { cvUploadName } from "./upload-name.mjs";
 
@@ -17,8 +18,17 @@ import { cvUploadName } from "./upload-name.mjs";
  * so an older role cannot accidentally receive the company's newest CV. Company
  * matching remains as a fallback for manually pasted URLs. Returns an absolute
  * path or null.
+ *
+ * One employer can have several tailored roles, each with its own CV, and a
+ * pasted URL has no application number to tell them apart. The newest would be
+ * a coin flip that can upload the other role's CV into this application, so
+ * when the company's CVs belong to more than one report, only the one whose
+ * tracker role the page's title names (roleText) is resolved, and nothing is
+ * resolved when that names none of them.
+ *
+ * @param roleText The application page's title, naming the role when it can.
  */
-export async function resolveTailoredCv(company?: string, applicationNumber?: string): Promise<string | null> {
+export async function resolveTailoredCv(company?: string, applicationNumber?: string, roleText?: string): Promise<string | null> {
   const root = careerOpsRoot();
   if (applicationNumber?.trim()) {
     const id = applicationNumber.trim();
@@ -52,7 +62,39 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
   if (!sorted.length) return null;
+  // Two roles at one company are two tailored CVs. Without a report number
+  // there is nothing to tell them apart, so the newest would upload the other
+  // role's CV: narrow to the role the page names, and upload nothing when it
+  // names none of them.
+  if (distinctReportTokens(sorted).size > 1) {
+    const words = new Set(tokenize(roleText));
+    const roles = trackerRolesByReport();
+    const named = sorted.filter((f: string) => {
+      const n = reportToken(f.toLowerCase());
+      const jobRole = n ? roles.get(n) : undefined;
+      if (!jobRole) return false;
+      const tokens = tokenize(jobRole);
+      return tokens.length > 0 && tokens.every((t) => words.has(t));
+    });
+    return named.length === 1 ? path.join(dir, named[0]) : null;
+  }
   return path.join(dir, sorted[0]);
+}
+
+/** Lower-case word tokens, so "(Products)" and "products" compare equal. */
+function tokenize(text: string | null | undefined): string[] {
+  return String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** The tracker's role for each report number, so a company's several roles can
+ *  be told apart by the role the application page names. */
+function trackerRolesByReport(): Map<string, string> {
+  const roles = new Map<string, string>();
+  for (const app of readApplications()) {
+    const n = reportNumberFromCell(app.report);
+    if (n != null && app.role) roles.set(String(n), app.role);
+  }
+  return roles;
 }
 
 /**
@@ -74,7 +116,9 @@ export async function resolveSessionCv(opts: { company?: string; application?: s
   // An application number that resolved nothing means THIS role has no tailored
   // CV. Guessing a company off the page title would attach a sibling role's.
   if (opts.application) return null;
-  return resolveTailoredCv(companyFromTitle(opts.title));
+  // The title names the role too, not just the company: two roles at one
+  // employer must each upload their own CV.
+  return resolveTailoredCv(companyFromTitle(opts.title), undefined, opts.title);
 }
 
 /**

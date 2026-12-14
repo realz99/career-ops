@@ -9,13 +9,13 @@ import { CvPdfFileActions } from "@/components/cv-pdf-file-actions";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { arrange, renderBlocks, type BlockTree } from "@/lib/cv-studio/html-blocks.mjs";
 import { applyRecordedEdit, emptyEdits, isStudioUndoKey, resolveStudio, studioReducer, type StudioAction, type StudioDoc, type StudioEdits } from "@/lib/cv-studio/studio.mjs";
-import { editSaveStatus, inflightEdits, ownsStatus, postWroteEdits, shouldPutAfterPost, shouldSendEdits } from "@/lib/cv-studio/put-order.mjs";
+import { editSaveStatus, editsMovedOn, inflightEdits, ownsStatus, postWroteEdits, shouldPutAfterPost, shouldSendEdits } from "@/lib/cv-studio/put-order.mjs";
 import { SectionCard } from "./section-card";
 import { CvPreview } from "./cv-preview";
 import { CoverageMeter } from "./coverage-meter";
-import { readSavedCliId } from "@/lib/saved-cli";
+import { RoleLibraryPanel } from "./role-library-panel";
 
-type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
+type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; recovered?: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
@@ -24,11 +24,19 @@ type SaveState =
   | { kind: "outdated"; pdf: string }
   | { kind: "failed"; error: string };
 
-type CoverageSuggestion = { id: string; role: string; before: string; text: string; evidence: string; keywords: string[]; added: string[]; basis?: "direct" | "logical"; rationale?: string };
+type LibraryGap = { keyword: string; roles: { key: string; title: string; seniority: string; domain: string }[] };
 type CoverageReview =
   | { kind: "idle" | "running" }
   | { kind: "failed"; error: string }
-  | { kind: "ready"; suggestions: CoverageSuggestion[]; warning: string | null; before: number; after: number; total: number; remaining: string[] };
+  | { kind: "library"; gaps: LibraryGap[]; missing: string[]; message: string };
+
+// A local library read answers at once. This bound only stops a stalled
+// dashboard from leaving the button on "Checking Role library…" forever.
+const LIBRARY_WAIT_MS = 15_000;
+
+function timedOut(error: unknown) {
+  return typeof error === "object" && error !== null && "name" in error && (error as { name?: unknown }).name === "TimeoutError";
+}
 
 const REASONS: Record<string, { title: string; body: string }> = {
   "no-tailored-cv": { title: "No tailored CV yet", body: "Generate a tailored CV from the report page first. The Studio opens it for review once it exists." },
@@ -78,6 +86,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
   const [edits, dispatchEdit] = useReducer((e: StudioEdits, a: StudioAction) => studioReducer(e, a, doc), data.edits);
   const history = useRef<StudioEdits[]>([]);
   const editsRef = useRef(edits);
+  const coverageReviewRef = useRef<CoverageReview>({ kind: "idle" });
   const [canUndo, setCanUndo] = useState(false);
   // Handlers set these before dispatch. This effect stores the committed
   // objects. A discarded render must not write them, or a save can send an edit that was undone.
@@ -89,6 +98,10 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
   const recordEdit = useCallback((action: StudioAction) => {
     const applied = applyRecordedEdit(latestEdits.current, action, doc, history.current);
     if (!applied.recorded) return;
+    // The Role library result describes the CV as it was when it was read. A
+    // manual edit makes its gap list stale, so close it rather than name a
+    // term the candidate has just covered.
+    if (coverageReviewRef.current.kind === "library" && action.type !== "replace") setCoverageReview({ kind: "idle" });
     history.current = applied.history;
     latestEdits.current = applied.edits;
     editsRef.current = applied.edits;
@@ -103,51 +116,79 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
     editsRef.current = prev;
     dispatchEdit({ type: "replace", edits: prev });
   }, []);
+  // A candidate-confirmed library task replaces one bullet with custom wording.
+  // It goes through the same history and autosave as every other edit, so Undo
+  // reverses it and Save for apply still checks the claim.
+  const useLibraryTask = useCallback(
+    (id: string, text: string, keywords: string[]) => {
+      recordEdit({ type: "use", id, use: { kind: "custom", text, keywords } });
+    },
+    [recordEdit],
+  );
   const rejectedOnLoad = data.pdfExport?.ok === false;
   const [pdfRejected, setPdfRejected] = useState(rejectedOnLoad);
   const [save, setSave] = useState<SaveState>(rejectedOnLoad ? { kind: "failed", error: data.pdfExport?.error ?? "Saving failed." } : { kind: "idle" });
   const [coverageReview, setCoverageReview] = useState<CoverageReview>({ kind: "idle" });
+  // Bullets whose current wording is a custom sentence. The library panel uses
+  // this to keep its "Applied" note truthful: Undo removes the custom edit, and
+  // the note must disappear with it rather than claim a sentence that is gone.
+  const customBulletIds = useMemo(
+    () => new Set(Object.entries(edits.use).filter(([, use]) => use.kind === "custom").map(([id]) => id)),
+    [edits.use],
+  );
+  // Maximise opens the Role library, the no-AI path.
+  const [librarySignal, setLibrarySignal] = useState(0);
+  useEffect(() => {
+    coverageReviewRef.current = coverageReview;
+  }, [coverageReview]);
   const autoStarted = useRef(false);
 
-  async function findCoverageImprovements() {
-    const cliId = readSavedCliId();
-    if (!cliId) {
-      setCoverageReview({ kind: "failed", error: "Choose an AI CLI in Config first." });
+  // The Role library is the no-AI path for Maximise: the server names the
+  // missing terms the library can illustrate. Nothing is inserted; the
+  // candidate writes and confirms their own sentence in the panel below.
+  async function libraryReview() {
+    const source = latestEdits.current;
+    const coverage = resolveStudio(doc, source).coverage;
+    const response = await fetch(`/api/cv-studio/${encodeURIComponent(n)}/coverage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits: source }),
+      signal: AbortSignal.timeout(LIBRARY_WAIT_MS),
+    });
+    const result = (await response.json().catch(() => ({}))) as { gaps?: LibraryGap[]; missing?: string[]; error?: string };
+    if (!response.ok) throw new Error(result.error || "Could not read the Role library.");
+    // An edit during the read makes the gap list stale. Close instead of
+    // naming a term the candidate has just covered or removed.
+    if (latestEdits.current !== source) {
+      setCoverageReview({ kind: "idle" });
       return;
     }
-    const source = latestEdits.current;
-    const startingCoverage = resolveStudio(doc, source).coverage;
+    const gaps = (Array.isArray(result.gaps) ? result.gaps : []).filter((gap) => gap && typeof gap.keyword === "string");
+    const missing = Array.isArray(result.missing) ? result.missing : coverage.missing;
+    setCoverageReview({
+      kind: "library",
+      gaps,
+      missing,
+      message: missing.length
+        ? gaps.length
+          ? `The Role library has reference wording for ${gaps.length} of the ${missing.length} missing ${missing.length === 1 ? "term" : "terms"}.`
+          : "The Role library has no entry for the missing terms, so edit a bullet or add a role yourself."
+        : "This CV already covers every keyword.",
+    });
+  }
+
+  async function findCoverageImprovements() {
+    if (coverageReviewRef.current.kind === "running") return;
     setCoverageReview({ kind: "running" });
     try {
-      const response = await fetch(`/api/cv-studio/${encodeURIComponent(n)}/coverage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ edits: source, cliId }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not check coverage.");
-      if (latestEdits.current !== source) throw new Error("The CV changed during the check. Run it again to include your latest edits.");
-      const suggestions = result.suggestions as CoverageSuggestion[];
-      let completed = source;
-      if (suggestions.length) {
-        const use = { ...source.use };
-        for (const { id, text, keywords } of suggestions) use[id] = { kind: "custom", text, keywords };
-        completed = { ...source, use };
-        recordEdit({ type: "replace", edits: completed });
-      }
-      await saveForApply(completed);
-      const finalCoverage = resolveStudio(doc, completed).coverage;
-      setCoverageReview({
-        kind: "ready",
-        suggestions,
-        warning: result.warning ?? null,
-        before: startingCoverage.present.length,
-        after: finalCoverage.present.length,
-        total: finalCoverage.present.length + finalCoverage.missing.length,
-        remaining: finalCoverage.missing,
-      });
+      await libraryReview();
     } catch (error) {
-      setCoverageReview({ kind: "failed", error: error instanceof Error ? error.message : "Could not check coverage." });
+      setCoverageReview({
+        kind: "failed",
+        error: timedOut(error)
+          ? "The Role library took too long to answer. Nothing was changed; open the Role library below and add a term yourself."
+          : error instanceof Error ? error.message : "Could not read the Role library.",
+      });
     }
   }
 
@@ -159,7 +200,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
 
   const [autosaveError, setAutosaveError] = useState<string | null>(null);
   const resolved = useMemo(() => resolveStudio(doc, edits), [doc, edits]);
-  const html = useMemo(() => renderBlocks(tree, resolved.view, { added: resolved.added }), [tree, resolved]);
+  const html = useMemo(() => renderBlocks(tree, resolved.view, { added: resolved.added, roles: resolved.roles }), [tree, resolved]);
   const tailoredPresent = useMemo(() => resolveStudio(doc, emptyEdits(doc.sourceHash)).coverage.present, [doc]);
   const dropped = tailoredPresent.filter((k) => resolved.coverage.missing.includes(k));
 
@@ -287,6 +328,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
     // screen back while the request is still out, and the page-exit flush has
     // to see that payload or it will skip the restored edits.
     postingJsonRef.current = serialized;
+    let saved = false;
     try {
       revRef.current += 1;
       const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
@@ -298,7 +340,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
-      if (body.edits && publishedJson !== serialized && latestEdits.current === sent) {
+      if (body.edits && publishedJson !== serialized && !editsMovedOn(latestEdits.current, sent)) {
         recordEdit({ type: "replace", edits: published });
       }
       if (wrote) {
@@ -314,11 +356,12 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       if (!r.ok || !body.pdf) {
         publishRejected(true);
         publishStatus({ kind: "failed", error: SAVE_ERRORS[body.error ?? ""] ?? body.error ?? "Saving failed." });
-      } else if (latestEdits.current !== published) {
+      } else if (editsMovedOn(latestEdits.current, published)) {
         publishRejected(false);
         publishStatus({ kind: "outdated", pdf: body.pdf });
       } else {
         publishRejected(false);
+        saved = true;
         publishStatus({ kind: "saved", pdf: body.pdf, indexed: body.indexed === true, warnings: body.warnings ?? [], verdict: body.verdict });
       }
     } catch {
@@ -333,6 +376,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       finished = true;
       window.clearInterval(progressTimer);
     }
+    return saved;
   }, [putEdits, recordEdit, send]);
 
   useEffect(() => {
@@ -415,6 +459,7 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
       )}
 
       {data.stale && <Notice tone="warn">This CV was regenerated since your last visit, so earlier edits were cleared.</Notice>}
+      {data.recovered && <Notice tone="warn">Earlier edits were recovered after the CV was regenerated. Review them before saving or sending.</Notice>}
       {!data.hasBase && <Notice tone="warn">No cv.md found, so changes cannot be compared with your base CV.</Notice>}
       {save.kind === "saved" && (
         <Notice tone={save.indexed ? "ok" : "warn"}>
@@ -445,35 +490,36 @@ function Studio({ n, data, autoMaximise }: { n: string; data: Loaded; autoMaximi
         <div className="space-y-4">
           <CoverageMeter coverage={resolved.coverage} dropped={dropped} onImprove={findCoverageImprovements} improving={coverageReview.kind === "running"} saving={save.kind === "saving"} />
           {coverageReview.kind === "failed" && <Notice tone="error">{coverageReview.error}</Notice>}
-          {coverageReview.kind === "ready" && (
-            <section aria-label="Keyword suggestions" className="rounded-2xl border border-border bg-surface/40 p-4 text-sm">
-              <h2 className="font-medium text-foreground">ATS score result</h2>
-              <p className="mt-1 text-sm text-foreground">
-                {coverageReview.before}/{coverageReview.total} → <strong>{coverageReview.after}/{coverageReview.total}</strong>
-                {coverageReview.suggestions.length > 0 ? ` · Added ${coverageReview.suggestions.reduce((total, item) => total + item.added.length, 0)} supported matches.` : " · No further supported matches were found."}
-              </p>
-              {coverageReview.warning && <p className="mt-1 text-xs text-muted">{coverageReview.warning}</p>}
-              {coverageReview.suggestions.length ? <>
-                {coverageReview.suggestions.map(suggestion => (
-                  <div key={suggestion.id} className="mt-3 space-y-1 border-t border-border pt-3">
-                    <p className="font-medium">{suggestion.role} · {suggestion.added.join(", ")}</p>
-                    <p className="text-xs text-muted">Previous wording · {suggestion.before}</p>
-                    <p className="text-foreground">{suggestion.text}</p>
-                    <p className="text-xs text-muted">
-                      {suggestion.basis === "logical" ? "Logical task anchored to" : "Direct evidence from"} <a href="/cv" target="_blank" rel="noreferrer" className="underline">Master CV</a> · {suggestion.evidence}
-                    </p>
-                    {suggestion.rationale && <p className="text-xs text-muted">Validation · {suggestion.rationale}</p>}
-                  </div>
-                ))}
-              </> : <p className="mt-2 text-xs text-muted">The CV already uses the strongest available role matches.</p>}
-              {coverageReview.remaining.length > 0 && (
-                <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
-                  Terms still being reviewed: {coverageReview.remaining.join(", ")}.
+          {coverageReview.kind === "library" && (
+            <section aria-label="Role library suggestions" className="rounded-2xl border border-border bg-surface/40 p-4 text-sm">
+              <h2 className="font-medium text-foreground">No AI needed</h2>
+              <p className="mt-1 text-sm text-foreground">{coverageReview.message}</p>
+              {coverageReview.gaps.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-muted">
+                  {coverageReview.gaps.map((gap) => (
+                    <li key={gap.keyword}>
+                      <span className="text-foreground">{gap.keyword}</span> → {gap.roles.map((role) => role.title).join(", ")}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {coverageReview.missing.some((term) => !coverageReview.gaps.some((gap) => gap.keyword === term)) && (
+                <p className="mt-2 text-xs text-muted">
+                  No library entry for: {coverageReview.missing.filter((term) => !coverageReview.gaps.some((gap) => gap.keyword === term)).join(", ")}. Edit a bullet or add a role yourself.
                 </p>
               )}
-              <button type="button" onClick={() => setCoverageReview({ kind: "idle" })} className="ms-2 mt-3 rounded-full border border-border px-3 py-1 text-xs">Dismiss</button>
+              <p className="mt-2 text-xs text-muted">Nothing was added. The library is reference wording, not your record.</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLibrarySignal((value) => value + 1)}
+                  className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground"
+                >Open Role library</button>
+                <button type="button" onClick={() => setCoverageReview({ kind: "idle" })} className="rounded-full border border-border px-3 py-1 text-xs">Dismiss</button>
+              </div>
             </section>
           )}
+          <RoleLibraryPanel n={n} onUseBullet={useLibraryTask} customBulletIds={customBulletIds} openSignal={librarySignal} />
           {arrange(doc.sections, edits.order.root).map((s, k, all) => (
             <SectionCard key={s.id} n={n} section={s} edits={edits} hidden={resolved.view.hidden} dispatch={recordEdit} siblings={all.map((x) => x.id)} first={k === 0} last={k === all.length - 1} />
           ))}

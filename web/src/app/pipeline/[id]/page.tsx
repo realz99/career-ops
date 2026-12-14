@@ -1,7 +1,9 @@
 import { notFound } from "next/navigation";
-import { readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
+import { careerOpsRoot, readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
 import { resolveTailoredCover } from "@/lib/apply/cover";
 import { ReportView } from "@/components/report-view";
+import { readLocalJd } from "@/lib/jd-local.mjs";
+import { parseAdvert, savedAdvertHref, savedAdvertRefIn } from "@/lib/advert.mjs";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { readCvDiskState } from "@/lib/read-cv-disk";
@@ -30,6 +32,11 @@ export default async function ReportPage({ params, searchParams }: {
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
   const disk = await readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum);
   const pdfFileReady = disk.exists;
+  // A pasted advert evaluated before it had a posting link still has an archive;
+  // the report links to it so the description can be read and the link added later.
+  const savedRef = savedAdvertRefIn(`${app?.notes ?? ""}\n${report?.content ?? ""}`);
+  const saved = savedRef ? readLocalJd(careerOpsRoot(), savedRef) : null;
+  const savedAdvert = saved && saved.ok ? parseAdvert(saved.text) : null;
   return (
     <ReportView
       id={id}
@@ -44,6 +51,8 @@ export default async function ReportPage({ params, searchParams }: {
       backHref={`/pipeline${query ? `?${query}` : ""}`}
       applyHref={`/pipeline/${encodeURIComponent(id)}/apply${query ? `?${query}` : ""}`}
       reportNum={reportNum}
+      savedAdvertHref={savedAdvert ? savedAdvertHref(savedRef) : null}
+      savedAdvertUrl={savedAdvert?.url ?? ""}
     />
   );
 }

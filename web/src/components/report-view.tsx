@@ -36,7 +36,7 @@ import { companyPresentation } from "@/lib/company-presentation.mjs";
 import { cvDiskState } from "@/lib/cv-disk-state.mjs";
 import { RoleContext } from "@/components/role-context";
 import { reportSpendActions } from "@/lib/report-spend-actions.mjs";
-import { applyPostingUrl } from "@/lib/posting-url.mjs";
+import { applyPostingUrl, postingUrl } from "@/lib/posting-url.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { RoleChangeRadar } from "@/components/role-change-radar";
 import { MissingCredentials } from "@/components/missing-credentials";
@@ -64,6 +64,8 @@ export function ReportView({
   backHref = "/pipeline",
   applyHref,
   reportNum = null,
+  savedAdvertHref = null,
+  savedAdvertUrl = null,
 }: {
   id: string;
   app: Application | null;
@@ -84,6 +86,10 @@ export function ReportView({
   backHref?: string;
   applyHref?: string;
   reportNum?: number | null;
+  /** Page for the saved description when this job was added by pasting it. */
+  savedAdvertHref?: string | null;
+  /** Posting link recorded on that saved advert; it can be added after evaluation. */
+  savedAdvertUrl?: string | null;
 }) {
   const meta = report ? parseReport(report) : null;
   const field = (label: string) => meta?.fields.find((f) => f.label === label)?.value;
@@ -95,7 +101,7 @@ export function ReportView({
   const line = applyLineLabel(score ?? "", meta?.legitimacy);
   const recommended = line === "Recommended";
   const quietApply = applyCtaQuiet({ score, legitimacy: meta?.legitimacy });
-  const applyUrl = applyPostingUrl(url, app?.url, app?.applyLink) || undefined;
+  const applyUrl = applyPostingUrl(url, app?.url, app?.applyLink) || postingUrl(savedAdvertUrl) || undefined;
   const disk = cvDiskState({ onDisk: pdfFileReady, trackerMarked: trackerMarkedPdf });
   const spend = reportSpendActions(Boolean(report));
   const company = app ? companyPresentation(app) : null;
@@ -132,7 +138,7 @@ export function ReportView({
           <p className="mt-2 text-xs text-muted">{meta.fields.find((field) => field.label === "Evaluation scope")?.value}</p>
         )}
 
-        {(archetype || date || applyUrl) && (
+        {(archetype || date || applyUrl || savedAdvertHref) && (
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
             {archetype && <span className="max-w-full truncate">{archetype}</span>}
             {date && <span className="tabular-nums text-faint">{date}</span>}
@@ -145,6 +151,11 @@ export function ReportView({
               >
                 posting <ExternalLink className="size-3" />
               </a>
+            )}
+            {savedAdvertHref && (
+              <Link href={savedAdvertHref} className="text-brand-text hover:underline">
+                saved advert
+              </Link>
             )}
           </div>
         )}
@@ -193,7 +204,7 @@ export function ReportView({
               <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
                 {app && <StatusSelect n={id} current={app.status} />}
                 {spend.generateCv && (
-                  <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
+                  <GeneratePdfButton n={id} reportNum={reportNum} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
                 {(app || report) && <ApplicationAnswerDrafts key={id} application={id} suggested={applicationBehaviours(applicationAdvert(report ?? ""))} />}

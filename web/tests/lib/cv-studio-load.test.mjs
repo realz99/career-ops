@@ -99,6 +99,63 @@ test("the studio keeps the indexed HTML when a newer file matches the report slu
   }
 });
 
+test("a report with no indexed CV does not borrow another report's same-company HTML", async () => {
+  const { root, cleanup } = workspace();
+  try {
+    fs.writeFileSync(
+      path.join(root, "reports", "006-ofgem-information-management-specialist-2026-12-03.md"),
+      "# Evaluation: OFGEM -- Information Management Specialist\n",
+    );
+    fs.writeFileSync(
+      path.join(root, "output", "cv-olu-abari-005-ofgem-2026-12-03.html"),
+      HTML,
+    );
+
+    const load = await loadStudio("6");
+
+    assert.equal(load.ok, false);
+    if (!load.ok) assert.equal(load.reason, "no-tailored-cv");
+  } finally {
+    cleanup();
+  }
+});
+
+test("a report can align against its own documented base CV", async () => {
+  const { root, cleanup } = workspace();
+  try {
+    const pdf = "output/cv-northwind-traders-2026-03-01.pdf";
+    const html = "output/cv-northwind-traders.html";
+    fs.writeFileSync(path.join(root, pdf), "%PDF");
+    fs.writeFileSync(path.join(root, html), HTML);
+    fs.writeFileSync(
+      path.join(root, "data", "pdf-index.tsv"),
+      HEADER + `42\t${pdf}\t${html}\tletter\t2026-03-01\tcv\n`,
+    );
+    fs.writeFileSync(
+      path.join(root, "cv.md"),
+      "## Experience\n\n### Global Corp — London\n\n**Analyst**\nJan 2020 - Present\n\n- Global ledger work.\n",
+    );
+    fs.mkdirSync(path.join(root, ".career-ops-web", "cv-studio"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, ".career-ops-web", "cv-studio", "42-base.md"),
+      "## Experience\n\n### Northwind Traders — London\n\n**Analyst**\nJan 2020 - Present\n\n- Built the order ledger\n",
+    );
+
+    const load = await loadStudio("42");
+
+    assert.equal(load.ok, true);
+    if (load.ok) {
+      const section = load.doc.sections.find((s) => s.kind === "experience");
+      const item = section?.items.find((i) => /northwind/i.test(i.label));
+      assert.ok(item, "the Northwind role loads");
+      assert.equal(item.bullets[0].change, "same");
+      assert.match(item.bullets[0].base ?? "", /Built the order ledger/);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test("an indexed edited copy opens the original the tailor wrote", async () => {
   const { root, cleanup } = workspace();
   try {

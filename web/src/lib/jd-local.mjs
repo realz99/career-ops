@@ -98,6 +98,24 @@ export function readLocalJd(dataRoot, ref) {
   }
 }
 
+/** A URL capture can be an earlier paste for the same job. Only substitute the
+ * returned file for inline text when its posting body matches the guarded paste.
+ * @param {string} root
+ * @param {string | null} capture
+ * @param {string} pasted
+ * @param {string} guarded
+ */
+export function matchingCaptureRef(root, capture, pasted, guarded) {
+  if (!capture || path.dirname(capture) !== path.join(root, "jds") || !capture.endsWith(".md")) return null;
+  const ref = `local:jds/${path.basename(capture)}`;
+  const body = pasted.replace(/\r\n?/g, "\n").trim();
+  if (body !== guarded.replace(/\r\n?/g, "\n").trim()) return null;
+  const saved = readLocalJd(root, ref);
+  if (!saved.ok) return null;
+  const divider = saved.text.indexOf("\n---\n");
+  return divider >= 0 && saved.text.slice(divider + 5).trim() === body ? ref : null;
+}
+
 /** Is this run input meant as a local reference at all? Anything `local:` is decided here, never fetched. */
 export function isLocalInput(input) {
   return typeof input === "string" && /^local:/i.test(input.trim());

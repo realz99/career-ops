@@ -22,10 +22,15 @@ const HTML = `<html><body><div class="section">
 </div>
   </div></body></html>`;
 
-function setup(file, { fail, overflow = false }) {
+function setup(file, { fail, overflow = false, baseDocument = true }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cv-studio-render-"));
   fs.mkdirSync(path.join(root, "output"));
   fs.writeFileSync(path.join(root, "output", file), HTML);
+  const baseDocumentPath = path.join(root, ".career-ops-web", "cv-studio", "007-base.md");
+  if (baseDocument) {
+    fs.mkdirSync(path.dirname(baseDocumentPath), { recursive: true });
+    fs.writeFileSync(baseDocumentPath, "# Base CV\n\n- Built the data pipeline\n");
+  }
   fs.writeFileSync(
     path.join(root, "generate-pdf.mjs"),
     fail
@@ -36,7 +41,7 @@ function setup(file, { fail, overflow = false }) {
       : overflow
         ? `import fs from "node:fs"; const draft = process.argv[3].replace(/\\.pdf$/, ".overflow.pdf"); fs.writeFileSync(draft, "%PDF draft");
            process.stderr.write("⚠️  CV is 2 pages; the allowed maximum is 1 page. Trim lower-priority bullets, older roles, secondary projects, or the competencies strip, then regenerate. Overflow is warning-only by default; use --strict-pages to reject it.\\n⚠️  Overflow draft: " + draft + " (nothing was written to the output path). Trim and rerun to write " + process.argv[3] + ".\\n");`
-        : `import fs from "node:fs"; fs.writeFileSync(process.argv[3], "%PDF");`,
+        : `import fs from "node:fs"; fs.writeFileSync(process.argv[3], "%PDF"); fs.writeFileSync(new URL("./argv.json", import.meta.url), JSON.stringify(process.argv.slice(2)));`,
   );
   // The stub records every run, so a test can assert the tracker was not marked.
   fs.writeFileSync(path.join(root, "mark-pdf-ready.mjs"), `import fs from "node:fs"; fs.writeFileSync(new URL("./marked", import.meta.url), ""); console.log("{}");`);
@@ -59,6 +64,9 @@ function setup(file, { fail, overflow = false }) {
   process.env.CAREER_OPS_CODE_ROOT = root;
   const out = (name) => path.join(root, "output", name);
   const marked = () => fs.existsSync(path.join(root, "marked"));
+  // The success stub records the argv generate-pdf.mjs received, so a test can
+  // assert which files the Studio trusted as render evidence.
+  const renderArgs = () => JSON.parse(fs.readFileSync(path.join(root, "argv.json"), "utf8"));
   const cleanup = () => {
     if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
     else process.env.CAREER_OPS_ROOT = previousRoot;
@@ -66,7 +74,7 @@ function setup(file, { fail, overflow = false }) {
     else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
     fs.rmSync(root, { recursive: true, force: true });
   };
-  return { load, out, marked, cleanup };
+  return { root, load, out, marked, renderArgs, cleanup };
 }
 
 test("an upper-case .HTML tailored CV renders to an -edited copy and keeps the original", async () => {
@@ -107,6 +115,60 @@ test("a failed re-render keeps the edited HTML that matches the previous PDF", a
   }
 });
 
+
+test("the loaded base tailored HTML is passed to the render as a scoped --source", async () => {
+  // The base CV's own wording and facts (the 005/010 "Facilitated" tasks and
+  // their tools) are already accepted for this application. Without the base
+  // as evidence, a plain Studio save re-checks them against cv.md alone and
+  // rejects content the candidate never changed.
+  const { load, out, renderArgs, cleanup } = setup("cv-acme.html", { fail: false });
+  try {
+    const result = await renderEditedPdf(load, load.edits);
+    assert.equal(result.ok, true);
+    const args = renderArgs();
+    assert.ok(
+      args.includes(`--source=${out("cv-acme.html")}`),
+      `base tailored HTML missing from render sources: ${args.join(" ")}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("the report's own base CV history is passed to the render as evidence", async () => {
+  // 013 is a BA/PMO CV built from 013-base.md, while campaign cv.md is the
+  // service-desk CV. Without its base, a true base bullet is checked against
+  // the wrong CV and drift anchors it to an unrelated line.
+  const { root, load, renderArgs, cleanup } = setup("cv-acme.html", { fail: false });
+  try {
+    const result = await renderEditedPdf(load, load.edits);
+    assert.equal(result.ok, true);
+    const baseDocument = path.join(root, ".career-ops-web", "cv-studio", "007-base.md");
+    assert.ok(
+      renderArgs().includes(`--source=${baseDocument}`),
+      `base CV history missing from render sources: ${renderArgs().join(" ")}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a report on the cv.md fallback does not pass cv.md twice", async () => {
+  const { root, load, renderArgs, cleanup } = setup("cv-acme.html", { fail: false, baseDocument: false });
+  try {
+    // reportBasePath would return this file; it must not also be passed as an
+    // extra --source, because generate-pdf.mjs already reads it.
+    fs.writeFileSync(path.join(root, "cv.md"), "# CV\n");
+    const result = await renderEditedPdf(load, load.edits);
+    assert.equal(result.ok, true);
+    assert.ok(
+      !renderArgs().includes(`--source=${path.join(root, "cv.md")}`),
+      "the fallback is already a generate-pdf default, so it must not be named again",
+    );
+  } finally {
+    cleanup();
+  }
+});
 
 test("a render over a warn-only page budget is not a success: no edited PDF, tracker not marked, edited HTML restored", async () => {
   // generate-pdf.mjs exits 0 but kept the render as a sibling draft (#6377):

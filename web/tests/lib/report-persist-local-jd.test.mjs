@@ -141,6 +141,37 @@ test("Evaluate with no Inbox row (pipeline: false) saves without a warning", asy
   }
 });
 
+test("a pasted JD whose capture header has the URL checks off the existing URL inbox row without rewriting the report", async () => {
+  const postingUrl = "https://example.com/jobs/42";
+  const pipeline = `## Pending\n- [ ] ${postingUrl} | Fixture Labs | Platform Engineer\n- [ ] https://example.com/jobs/99 | Other | Role\n\n## Processed\n`;
+  const root = scratchRoot(pipeline);
+  const { spawnFn, calls } = routerSpawn(routes());
+  try {
+    const result = await persistEvaluation({
+      spawnFn, execPath: "node", root, coreRoot, markdown: REPORT, url: REF, inboxUrl: postingUrl, today: "2026-11-20",
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(
+      readFileSync(join(root, "data", "pipeline.md"), "utf8"),
+      pipeline.replace(`- [ ] ${postingUrl}`, `- [x] ${postingUrl}`),
+    );
+    // The inbox URL is a key only: the report must stay byte-identical and
+    // must not gain the report writer's archived-JD section.
+    assert.equal(readFileSync(join(root, "reports", result.reportFile), "utf8"), REPORT);
+    assert.doesNotMatch(readFileSync(join(root, "reports", result.reportFile), "utf8"), /## Job Description/);
+
+    // The tracker row still keys on the local reference, not the advert URL.
+    const { header, fields, map } = addition(root);
+    assert.equal(header.includes("url"), false);
+    assert.equal(fields[map.notes], `; JD: ${REF}`);
+    const payload = JSON.parse(calls.find((c) => basename(c.args[0]) === "persist-evaluation-report.mjs").stdin);
+    assert.equal(payload.url, "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a malformed local: input is never written into the notes", async () => {
   const root = scratchRoot("## Pending\n\n## Processed\n");
   const { spawnFn } = routerSpawn(routes());

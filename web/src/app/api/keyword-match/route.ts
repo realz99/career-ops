@@ -1,7 +1,8 @@
 import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { careerOpsRoot, rootScript, findReportFile, pdfPathStatusForReport } from "@/lib/career-ops";
+import path from "node:path";
+import { careerOpsRoot, isRegularContainedFile, rootScript, findReportFile, pdfPathStatusForReport } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { tailoredCvForKeywordMatch } from "@/lib/keyword-match-cv.mjs";
 
@@ -29,9 +30,19 @@ export async function GET(req: Request) {
   if (!fs.existsSync(script)) return Response.json({ available: false, reason: "no-script", result: null });
 
   const indexed = await pdfPathStatusForReport(id);
-  const cvPath = indexed.status === "found" ? tailoredCvForKeywordMatch(indexed.path) : null;
-  const args = [script, file, "--json"];
-  if (cvPath) args.push("--cv", cvPath);
+  const root = careerOpsRoot();
+  const indexedHtml = indexed.status === "found" && indexed.html
+    ? path.resolve(root, indexed.html)
+    : null;
+  const cvPath = indexedHtml && isRegularContainedFile(indexedHtml, path.join(root, "output"))
+    ? indexedHtml
+    : indexed.status === "found"
+      ? tailoredCvForKeywordMatch(indexed.path)
+      : null;
+  // Never fall through to cv.md: that is the base CV, not the document attached
+  // to this application. No tailored HTML means no score, not a wrong one.
+  if (!cvPath) return Response.json({ available: false, reason: "no-cv", result: null });
+  const args = [script, file, "--json", "--cv", cvPath];
 
   const { stdout, stderr, failed } = await new Promise<{ stdout: string; stderr: string; failed: boolean }>((resolve) => {
     // process.execPath + windowsHide: see api/doctor/route.ts. A stale inherited

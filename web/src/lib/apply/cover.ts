@@ -4,7 +4,7 @@ import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusFo
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
-import { hasToken, isStandardName, matchesCompanyKeys, matchesTailoredCover, sortNewestFirst, standardKind } from "./cv-match.mjs";
+import { distinctReportTokens, hasToken, isStandardName, matchesCompanyKeys, matchesTailoredCover, sameCompanyName, sortNewestFirst, standardKind } from "./cv-match.mjs";
 
 /** The length generate-cover-letter.mjs truncates a role slug to when it builds
  *  a default output filename (`role.slice(0, 30)`). A role longer than this is
@@ -44,6 +44,10 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
   // it cannot join.
   const app = n ? findApplication(n) : null;
   if (n && !app) return null;
+  // A caller naming both a row and a company asks for that row's cover under
+  // that employer. A label that names a different employer is a foreign URL,
+  // not a reason to fall back to the row's own cover.
+  if (app && company && !sameCompanyName(app.company, company)) return null;
 
   // Resolved once: the index lookup and the standard-name filter below must
   // agree on which report this row is, including the report-file fallback.
@@ -103,5 +107,9 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
   if (!files.length) return null;
   const sorted = sortNewestFirst(dir, files);
   if (!sorted.length) return null;
+  // One employer can have several roles, each with its own cover letter. If the
+  // company (or a generic role word) narrowed this to more than one report's
+  // cover, the newest is a coin flip that hands back another role's letter.
+  if (distinctReportTokens(sorted).size > 1) return null;
   return path.join(dir, sorted[0]);
 }

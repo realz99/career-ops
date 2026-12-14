@@ -12,6 +12,7 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
+import { reportFileNumber } from "@/lib/report-cell.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
@@ -432,9 +433,19 @@ function runCli(
   }).finally(() => spill?.cleanup?.());
 }
 
+/**
+ * The kit as the client sees it: reportNum is derived from reportLink on every
+ * response, never stored, so a kit saved before the field existed and one whose
+ * link was edited both answer with the report the link names today.
+ */
+function withReportNum(kit: any) {
+  const num = reportFileNumber(kit?.reportLink);
+  return { ...kit, reportNum: num == null ? undefined : Number(num) };
+}
+
 export async function GET() {
   try {
-    return Response.json({ kits: readKits() });
+    return Response.json({ kits: readKits().map(withReportNum) });
   } catch (err: any) {
     return Response.json({ error: err?.message || "Failed to read saved kits." }, { status: 500 });
   }
@@ -565,7 +576,7 @@ ${formQuestions || "No questions supplied."}`;
     { path: cvFile, content: safeTailoredCv },
     { path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` },
   ]);
-  return Response.json({ kit });
+  return Response.json({ kit: withReportNum(kit) });
 }
 
 export async function PATCH(req: Request) {
@@ -609,6 +620,6 @@ export async function PATCH(req: Request) {
       console.error("Failed to sync application kit to tracker:", err?.message || err);
       return Response.json({ error: "The tracker update failed. Check data/applications.md before you retry." }, { status: 500 });
     }
-    return Response.json({ kit, trackerInfo });
+    return Response.json({ kit: withReportNum(kit), trackerInfo });
   });
 }

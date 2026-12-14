@@ -7,7 +7,7 @@ import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal } from "./template-refusal.mjs";
 import * as yaml from "js-yaml";
 import { patchProfileText } from "./profile-yaml-edit.mjs";
-import { SAMPLE_CV_PAYLOAD, SAMPLE_COVER_PAYLOAD } from "./template-sample-resume.mjs";
+import { SAMPLE_CV_PAYLOAD, SAMPLE_COVER_PAYLOAD, SAMPLE_SERVICE_DESK_PAYLOAD } from "./template-sample-resume.mjs";
 
 // The Templates gallery on /config (#1692). Which templates exist, which one a
 // name resolves to and what a template looks like filled all stay the core's:
@@ -144,7 +144,8 @@ export async function renderTemplatePreview(codeRoot, name, kind = "cv", { userD
   try {
     const input = path.join(dir, "payload.json");
     const output = path.join(dir, "preview.html");
-    await fs.writeFile(input, JSON.stringify(SAMPLE_CV_PAYLOAD));
+    const sample = name === "service-desk" ? SAMPLE_SERVICE_DESK_PAYLOAD : SAMPLE_CV_PAYLOAD;
+    await fs.writeFile(input, JSON.stringify(sample));
     await new Promise((resolve, reject) => {
       execFile(
         process.execPath,

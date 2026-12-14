@@ -163,7 +163,7 @@ export function InboxTriage({
       seen.add(job.url);
       out.push({
         job,
-        source: sourceFromUrl(job.url),
+        source: sourceFromUrl(job.webUrl ?? job.url),
         seniority: seniorityFromTitle(job.role),
         age: daysSince(job.postedAt, now),
         eligibility: eligibilityFromLocation(job.location, authorizedRegions),

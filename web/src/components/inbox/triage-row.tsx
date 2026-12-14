@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { AlertTriangle, Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
+import { AlertTriangle, Bookmark, BookmarkCheck, ExternalLink, Loader2, X, CirclePause } from "lucide-react";
 import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_LABEL } from "@/lib/explore";
 import { SENIORITY_LABEL, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
-import { unscoredInboxHref } from "@/lib/posting-url.mjs";
+import { postingLabel, unscoredInboxHref } from "@/lib/posting-url.mjs";
+import { savedAdvertHref } from "@/lib/advert.mjs";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
@@ -69,7 +70,9 @@ export function TriageRow({
   const labels = postingAge ? ageLabels(postingAge) : null;
   const target = inboxScoreTarget(scored);
   const evaluated = target.evaluated;
-  const postingHref = unscoredInboxHref(job.url, evaluated);
+  // A pasted advert opens its saved description; a real posting opens itself.
+  const savedAdvert = job.savedAdvert ? savedAdvertHref(job.url) : null;
+  const postingHref = unscoredInboxHref(job.webUrl || job.url, evaluated);
   const title = (
     <>
       <span className="font-medium text-foreground">{job.company}</span>
@@ -104,7 +107,11 @@ export function TriageRow({
 
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm">
-          {postingHref ? (
+          {savedAdvert ? (
+            <Link href={savedAdvert} className="hover:text-brand-text">
+              {title}
+            </Link>
+          ) : postingHref ? (
             <a href={postingHref} target="_blank" rel="noreferrer" className="hover:text-brand-text">
               {title}
             </a>
@@ -132,6 +139,16 @@ export function TriageRow({
             </span>
           )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
+          {savedAdvert && (
+            <Link href={savedAdvert} className="text-brand-text hover:underline">
+              saved advert
+            </Link>
+          )}
+          {job.webUrl && (
+            <a href={job.webUrl} target="_blank" rel="noreferrer" title={job.webUrl} className="inline-flex items-center gap-0.5 text-brand-text hover:underline">
+              {postingLabel(job.webUrl)} <ExternalLink aria-hidden="true" className="size-2.5" />
+            </a>
+          )}
           {ago && <span>{ago}</span>}
           {labels && (
             <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">

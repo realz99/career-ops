@@ -16,6 +16,7 @@ import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
 import { isJdRef } from "./jd-source.mjs";
+import { postingUrlFromJdText } from "./posting-url-from-jd.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { machineSummarySection } from "./machine-summary-section.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
@@ -225,10 +226,13 @@ function spawnScript({ spawnFn, execPath, root, cwd = root, script, args = [], i
  * the sentinel. Never throws: the caller routes `{ok:false}` through the same
  * honesty gate as every other evaluate failure.
  *
- * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, markdown: string, url: string, today: string, postedAt?: string, evaluationSections?: string[], jobDescription?: string}} args
+ * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, markdown: string, url: string, today: string, postedAt?: string, evaluationSections?: string[], jobDescription?: string, inboxUrl?: string}} args
+ *   `jobDescription` is the advert text the report writer archives. `inboxUrl`
+ *   is only a Pipeline key and is never archived; a pasted JD uses it so the
+ *   existing URL row can be completed without rewriting the report.
  * @returns {Promise<{ok: true, num: string, reportFile: string, warnings: string[]} | {ok: false, error: string}>}
  */
-export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = root, markdown, url, today, postedAt, evaluationSections = undefined, jobDescription = undefined }) {
+export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = root, markdown, url, today, postedAt, evaluationSections = undefined, jobDescription = undefined, inboxUrl = undefined }) {
   const evaluation = parseEvaluationOptions(evaluationSections);
   if (!evaluation.ok) return { ok: false, error: evaluation.error };
   if (!evaluation.full) {
@@ -311,6 +315,13 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // nothing. The reference goes in the notes instead, where outcome.mjs looks
   // for a `local:jds/…` capture before it tries to re-archive a live URL.
   const jdReference = isJdRef(url) ? String(url) : "";
+  // A pasted JD still knows the advert URL from its capture header. It is not
+  // the tracker key (the TSV url stays empty), but it is the key of an inbox row
+  // the user added before pasting. `inboxUrl` is deliberately separate from
+  // `jobDescription`: the latter tells the report writer to archive and rewrite
+  // the report, which this must never do.
+  const safeInboxUrl = /^https?:\/\/[^\s|]+$/i.test(String(inboxUrl ?? "")) ? String(inboxUrl) : "";
+  const inboxHttpUrl = safeInboxUrl || (jdReference ? postingUrlFromJdText(jobDescription) : "");
   const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "")
     + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
     + (jdReference ? `; JD: ${jdReference}` : "");
@@ -351,7 +362,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
   const pipelinePath = path.join(root, "data", "pipeline.md");
-  const inboxTarget = postingUrl || jdReference;
+  const inboxTarget = postingUrl || inboxHttpUrl || jdReference;
   if (inboxTarget && fs.existsSync(pipelinePath)) {
     try {
       const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {

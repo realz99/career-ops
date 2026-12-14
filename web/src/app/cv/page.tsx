@@ -1,3 +1,4 @@
+import { cvPdfViewHref } from "@/lib/cv-pdf-query.mjs";
 import Link from "next/link";
 import { CvEditor } from "@/components/cv-editor";
 import { pdfReadyReportNumbers, pipelineSummary } from "@/lib/career-ops";
@@ -52,7 +53,7 @@ export default async function CvPage() {
                   {app.status && <span className="hidden shrink-0 text-xs text-faint sm:block">{app.status}</span>}
                   {hasCv ? (
                     <a
-                      href={`/api/cv-pdf?application=${encodeURIComponent(app.n)}`}
+                      href={cvPdfViewHref({ application: app.n })}
                       className="shrink-0 rounded-full border border-border px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text"
                     >
                       Open CV

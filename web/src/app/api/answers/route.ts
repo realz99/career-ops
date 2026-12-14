@@ -12,6 +12,7 @@ import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { runPlanner, type PlannerField } from "@/lib/apply/planner";
 import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
+import { mergeFormSnapshot, snapshotFromForm } from "@/lib/apply/apply-form-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
@@ -30,8 +31,10 @@ export const maxDuration = 320;
 // with it, even though drafting needs no browser at all.
 //
 // GET  ?n=<report>                          → the questions stored on that report
+// GET  ?n=<report>&full=1                   → all groups, for restoring the live form
 // POST {n, questions[]}                     → save questions (no drafting)
 // POST {n, questions[], draft:true, cliId}  → draft the unanswered ones, then save
+// POST {n, apply:{fields,answers}}          → save what the live apply form holds
 //
 // Storage is the report's `## Application Answers` section, written through the
 // core application-answers.mjs, so the CLI `apply` mode reads back exactly what
@@ -135,13 +138,29 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
  * use for them only invites a client that starts round-tripping them.
  */
 export async function GET(req: Request) {
-  const n = new URL(req.url).searchParams.get("n")?.trim() ?? "";
+  const url = new URL(req.url);
+  const n = url.searchParams.get("n")?.trim() ?? "";
   if (!n) return Response.json({ error: "a report number is required" }, { status: 400 });
   // findReportFile enforces containment under the project root.
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
-  const { rest: _rest, readable: _readable, ...stored } = await readStored(file);
-  return Response.json(stored);
+  const stored = await readStored(file);
+  // The live apply form restores text inputs and selects as well as free text.
+  // Keep the default reply narrow for the job-page panel, which edits only the
+  // free-text group and has no use for the rest.
+  if (url.searchParams.get("full") === "1") {
+    return Response.json({
+      present: stored.present,
+      date: stored.date,
+      state: stored.state,
+      freeText: stored.freeText,
+      selections: stored.rest.selections,
+      fieldValues: stored.rest.fieldValues,
+      ...(stored.source ? { source: stored.source } : {}),
+    });
+  }
+  const { rest: _rest, readable: _readable, ...plain } = stored;
+  return Response.json(plain);
 }
 
 /**
@@ -152,13 +171,51 @@ export async function GET(req: Request) {
  * report is the only thing written.
  */
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string }>(req);
+  const body = await readJsonObject<{
+    n?: string;
+    questions?: unknown;
+    draft?: boolean;
+    cliId?: string;
+    state?: string;
+    apply?: { fields?: unknown; answers?: unknown; clear?: boolean };
+  }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
   if (!n) return Response.json({ error: "a report number is required" }, { status: 400 });
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
+
+  // The live apply form's autosave. It carries every visible field, including
+  // blanks: a blank is how a cleared box removes the old saved answer. The
+  // merge keeps questions this form does not show (the job-page panel, the
+  // CLI's other groups), and never reopens a submitted section.
+  if (body.apply) {
+    const fields = Array.isArray(body.apply.fields) ? body.apply.fields : [];
+    if (fields.length === 0) return Response.json({ error: "no form fields to save" }, { status: 400 });
+    const incoming = snapshotFromForm(fields, body.apply.answers);
+    // An extraction that found only empty boxes must not wipe what is stored —
+    // unless the person actually edited the form (clear:true), in which case an
+    // all-blank snapshot is an intentional removal of the matching answers.
+    if (incoming.count === 0 && body.apply.clear !== true) return Response.json({ ok: true, saved: 0 });
+    const current = await readStored(file);
+    if (!mayReplaceSection(current)) {
+      return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
+    }
+    const payload = mergeFormSnapshot({
+      stored: {
+        state: current.state,
+        freeText: current.freeText,
+        selections: current.rest.selections,
+        fieldValues: current.rest.fieldValues,
+        files: current.rest.files,
+      },
+      incoming,
+    });
+    const written = await writeStored(file, payload);
+    if (!written.ok) return Response.json({ error: `could not save: ${written.error}` }, { status: 500 });
+    return Response.json({ ok: true, saved: incoming.count, snapshot: payload });
+  }
 
   const questions = sanitizeQuestions(body.questions);
   if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });

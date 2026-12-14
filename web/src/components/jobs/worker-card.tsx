@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, X, Loader2, AlertTriangle, CirclePause } from "lucide-react";
 import type { Job } from "@/components/jobs/job-store";
-import { workerIdentity } from "@/lib/worker-feedback.mjs";
+import { workerIdentity, workerStepSummary } from "@/lib/worker-feedback.mjs";
 import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { jobErrorHint } from "@/lib/job-error-hint.mjs";
 import { cn } from "@/lib/cn";
@@ -96,7 +96,10 @@ export function WorkerCard({
   const stalled = jobIsStalled(job, now);
   const tone = TONE[stalled ? "warn" : pillTone(job)];
   const rawLast = job.steps[job.steps.length - 1]?.label;
-  const last = rawLast ? humanizeStep(rawLast) : undefined;
+  // A fact-gate failure is an internal diagnostic, not a worker summary. Keep
+  // the full text on the run page, but do not print the raw metric/tool list
+  // beneath a CV that is still available.
+  const last = rawLast ? workerStepSummary(job.kind, rawLast) ?? humanizeStep(rawLast) : undefined;
   const bottom = gate?.message || (job.status === "done" && job.result?.summary ? job.result.summary : last);
   const inline = variant === "inline";
   const hasScore = job.status === "done" && job.result?.score != null;

@@ -99,6 +99,84 @@ const EXPECTED = {
   15: ['block', '8 weeks'],
 };
 test('truthful control passes', () => assert.equal(check().verdict, 'pass'));
+test('an HTML base source keeps both roles at one employer checkable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-html-source-'));
+  try {
+    const html = `<html><body><div class="section"><div class="section-title">WORK EXPERIENCE</div>
+<div class="job">
+  <div class="job-role">Senior Service Desk Analyst</div>
+  <div class="job-company">RHICS Consulting</div>
+  <div class="job-period">Sept 2023 - Present</div>
+  <ul><li>Cut ticket backlog 30%.</li></ul>
+  <div class="job-role">MSP Customer Support Lead</div>
+  <div class="job-period">Sept 2019 - Aug 2023</div>
+  <ul><li>Cut onboarding time 20%.</li></ul>
+</div></div></body></html>`;
+    const source = join(dir, 'base.html');
+    const configPath = join(dir, 'policy.json');
+    writeFileSync(source, html);
+    writeFileSync(configPath, '{}');
+    const result = verifyFacts(html, { sourcePaths: [source], configPath });
+    assert.equal(result.verdict, 'pass');
+    assert.deepEqual(result.unsupportedFacts, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('a metric under one title in a grouped job does not support the other title', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-html-cross-role-'));
+  try {
+    const job = (first, second) => `<html><body><div class="section"><div class="section-title">WORK EXPERIENCE</div>
+<div class="job">
+  <div class="job-role">Senior Service Desk Analyst</div>
+  <div class="job-company">RHICS Consulting</div>
+  <div class="job-period">Sept 2023 - Present</div>
+  <ul><li>${first}</li></ul>
+  <div class="job-role">MSP Customer Support Lead</div>
+  <div class="job-period">Sept 2019 - Aug 2023</div>
+  <ul><li>${second}</li></ul>
+</div></div></body></html>`;
+    const source = join(dir, 'base.html');
+    const configPath = join(dir, 'policy.json');
+    writeFileSync(source, job('Cut ticket backlog 30%.', 'Cut onboarding time 20%.'));
+    writeFileSync(configPath, '{}');
+    const result = verifyFacts(job('Cut onboarding time 20%.', 'Cut ticket backlog 30%.'), { sourcePaths: [source], configPath });
+    assert.equal(result.verdict, 'warn');
+    assert.ok(result.advisoryFacts.some((claim) => claim.kind === 'metric-context'), JSON.stringify(result));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('a reframed first title still uses its own period for metric context', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-html-reframed-'));
+  try {
+    const job = (firstTitle, firstBullet, secondBullet) => `<html><body><div class="section"><div class="section-title">WORK EXPERIENCE</div>
+<div class="job">
+  <div class="job-role">${firstTitle}</div>
+  <div class="job-company">RHICS Consulting</div>
+  <div class="job-period">Sept 2023 - Present</div>
+  <ul><li>${firstBullet}</li></ul>
+  <div class="job-role">MSP Customer Support Lead</div>
+  <div class="job-period">Sept 2019 - Aug 2023</div>
+  <ul><li>${secondBullet}</li></ul>
+</div></div></body></html>`;
+    const source = join(dir, 'base.html');
+    const configPath = join(dir, 'policy.json');
+    writeFileSync(source, job('Senior Service Desk Analyst', 'Cut ticket backlog 30%.', 'Cut onboarding time 20%.'));
+    writeFileSync(configPath, '{}');
+    const result = verifyFacts(job('Senior Analyst', 'Cut onboarding time 20%.', 'Cut ticket backlog 30%.'), { sourcePaths: [source], configPath });
+    assert.equal(result.verdict, 'warn');
+    assert.ok(result.advisoryFacts.some((claim) => claim.kind === 'metric-context'), JSON.stringify(result));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('a pipe-format education source is accepted', () => {
+  const source = CV
+    .replace('BS Computer Science, State University (2015)', 'BS Computer Science | State University (2015)')
+    .replace('MS Data Science, Tech Institute (2017)', 'MS Data Science | Tech Institute (2017)');
+  assert.equal(check({}, source).verdict, 'pass');
+});
 for (const [row, change] of ROWS) test(`counterexample row ${row}`, () => {
   const result = check(change);
   const [verdict, finding] = EXPECTED[row];

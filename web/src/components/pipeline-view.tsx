@@ -12,6 +12,7 @@ import { StatusSelect } from "@/components/status-select";
 import { applicationKey, applySavedStatus, saveStatuses } from "@/lib/pipeline-status.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
 import { cn } from "@/lib/cn";
+import { cvPdfViewHref } from "@/lib/cv-pdf-query.mjs";
 import { companyPresentation, companySearchText } from "@/lib/company-presentation.mjs";
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
@@ -1220,7 +1221,7 @@ const TrackerRow = memo(function TrackerRow({
       <td className="whitespace-nowrap px-4 py-3">
         {hasCv ? (
           <a
-            href={`/api/cv-pdf?application=${encodeURIComponent(r.n)}`}
+            href={cvPdfViewHref({ application: r.n })}
             target="_blank"
             rel="noreferrer"
             title="Open the tailored CV PDF"
