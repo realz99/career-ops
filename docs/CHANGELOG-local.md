@@ -25,3 +25,59 @@ these notes are kept apart from it.
 
 - A desktop launcher and a switch to Claude Opus 4.8 were set up on the same day.
   Both are local configuration and are not part of this repository.
+
+## 2026-12-14
+
+### Added
+
+- **Role library.** `npm run role-library -- --import <file>` installs a JSON
+  library of STAR tasks; `--import-dir` does a whole folder and refuses it if one
+  file is bad. `--check` validates every installed file, `--list` filters by
+  domain and level, and `--match` ranks the entries that fit a report's keywords
+  and names the ones `cv.md` does not cover. It holds no employer and no date,
+  so an entry is wording to adapt, never a claim about your work.
+- **Offline role retrieval.** `npm run role-retrieval` ranks the documented roles
+  for one vacancy with BM25, with no API key and no model download. The web app
+  uses the same briefing when it tailors a CV.
+- **Role library in the CV Studio and in Config.** The panel lists the matches
+  beside the keyword-coverage meter, and **Config → Role library** holds the
+  candidate's own tasks. "Use in this CV" still asks for the sentence and a
+  confirmation before it replaces a bullet.
+- **Service Desk and Service Catalogue Manager CV templates.**
+  `scripts/service-desk-payload.mjs` and `scripts/service-catalogue-payload.mjs`
+  build the render payload from `cv.md` plus the documented library, so a master
+  CV cannot drift from its source.
+- **Advert page for pasted adverts.** `/pipeline/advert` shows the saved
+  description with a header: company, role, captured date and the posting link.
+- **Saved form answers.** The apply view keeps what the candidate typed in the
+  report's `## Application Answers` section, keyed by field label, so a reload or
+  another job does not lose it.
+- **CoS runtime hardening.** A supervisor retries only connection-shaped
+  failures, a watchdog waits for the reconnected control API, and a usage reader
+  turns `cos: queued <session-id>` into the token estimate. Every route refuses a
+  prompt over 64,000 characters, the live cap of the CoS control API.
+
+### Changed
+
+- **`generate-pdf.mjs --source <path>`** adds a file to the fact gate's evidence
+  for that build. The option repeats, so a CV built from an earlier report can
+  cite it.
+- **CV Studio re-renders** trust the vacancy briefing, the candidate
+  confirmation and the report's base document as evidence, through
+  `render-sources.mjs`.
+- **Fact repair.** When the fact gate blocks a claim the candidate confirmed in
+  the CV Studio, `fact-repair.mjs` records that wording in `article-digest.md`
+  and retries once. It never removes a claim and never loops.
+- **Employer grouping in the HTML CV.** Roles at the same employer are grouped,
+  and `role-identity.mjs` is the one definition of "the same role" for the
+  payload builder and the renderer.
+- **Capture without evaluating.** `capture-jd.mjs --url <url>` records a posting
+  and leaves the evaluation as a separate, deliberate step.
+
+### Fixed
+
+- An archived job description can be evaluated again, without a duplicate
+  pending row in the pipeline.
+- A saved advert survives a re-evaluate.
+- The fact gate accepts a documented association between a role and its tasks,
+  and reports which source words it covered.
