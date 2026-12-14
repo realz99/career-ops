@@ -1,3 +1,5 @@
+> **Personal fork.** The changes in this copy are listed in [docs/CHANGELOG-local.md](docs/CHANGELOG-local.md). The default branch is `app-updates-2026-11-30`.
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg"><img src="docs/wordmark-light.svg" alt="career-ops" width="250" height="56"></picture></p>
 
 <p align="center">The open-source AI job search agent.</p>
